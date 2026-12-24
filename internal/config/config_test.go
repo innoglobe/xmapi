@@ -30,6 +30,7 @@ func TestLoadDefaultFile(t *testing.T) {
 			MaxHeaderBytes:    16 << 10,
 		},
 		Admin: Admin{Addr: ":9090"},
+		Auth:  Auth{PublicKeyFile: "dev/public.pem", Issuer: "xmapi-dev", Audience: "xmapi"},
 		Database: Database{
 			Host:                     "localhost",
 			Port:                     5432,
@@ -122,6 +123,11 @@ func TestLoadRejects(t *testing.T) {
 		{"address without port", []string{"XMAPI_HTTP__ADDR=localhost"}, []string{"http.addr"}},
 		{"port out of range", []string{"XMAPI_ADMIN__ADDR=:70000"}, []string{"admin.addr"}},
 		{"endpoint with scheme", []string{"XMAPI_TELEMETRY__OTLP_ENDPOINT=http://host:4317"}, []string{"telemetry.otlp_endpoint"}},
+		{
+			"tokens of anybody",
+			[]string{"XMAPI_AUTH__PUBLIC_KEY_FILE=", "XMAPI_AUTH__ISSUER=", "XMAPI_AUTH__AUDIENCE="},
+			[]string{"auth.public_key_file", "auth.issuer", "auth.audience"},
+		},
 		{"no database host", []string{"XMAPI_DATABASE__HOST="}, []string{"database.host"}},
 		{"database port 0", []string{"XMAPI_DATABASE__PORT=0"}, []string{"database.port"}},
 		{"sslmode that may skip TLS", []string{"XMAPI_DATABASE__SSLMODE=prefer"}, []string{"database.sslmode"}},

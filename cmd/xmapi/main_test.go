@@ -32,8 +32,8 @@ func TestRun(t *testing.T) {
 			name: "relay", args: []string{"relay", configFlag},
 			environ: []string{"XMAPI_KAFKA__BROKERS=nope"}, wantCode: 1, wantStderr: "xmapi relay: ",
 		},
-		{name: "migrate without a direction", args: []string{"migrate"}, wantCode: 2, wantStderr: "xmapi migrate up"},
-		{name: "migrate down", args: []string{"migrate", "down"}, wantCode: 2, wantStderr: "xmapi migrate up"},
+		{name: "half a command", args: []string{"migrate"}, wantCode: 2, wantStderr: `unknown command "migrate"`},
+		{name: "wrong second word", args: []string{"token", "nope"}, wantCode: 2, wantStderr: `unknown command "token nope"`},
 		{
 			name: "migrate without a database", args: []string{"migrate", "up", configFlag},
 			environ:  []string{"XMAPI_DATABASE__HOST=127.0.0.1", "XMAPI_DATABASE__PORT=1"},

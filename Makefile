@@ -35,8 +35,16 @@ events: ## Print the events in the local Kafka, until Ctrl-C
 migrate: ## Create or update the tables of the local database
 	go run ./cmd/xmapi migrate up
 
+.PHONY: keys
+keys: ## Create the keys for development in ./dev if they are missing
+	@go run ./cmd/xmapi token keys
+
+.PHONY: token
+token: keys ## Print a token for development, ARGS='--sub me --ttl 5m'
+	@go run ./cmd/xmapi token mint $(ARGS)
+
 .PHONY: run
-run: ## Run the API and the relay with ./config.yaml
+run: keys ## Run the API and the relay with ./config.yaml
 	go run ./cmd/xmapi serve --with-relay
 
 .PHONY: fmt

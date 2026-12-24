@@ -14,6 +14,11 @@ http: # public API
 admin: # health, readiness and metrics; keep this port internal
   addr: ":9090"
 
+auth: # which tokens may change companies
+  public_key_file: dev/public.pem # key of the issuer: PEM, P-256; "xmapi token keys" makes one for development
+  issuer: xmapi-dev # must be the "iss" of the token
+  audience: xmapi # must be in the "aud" of the token
+
 database: # PostgreSQL; the password comes only from XMAPI_DATABASE__PASSWORD
   host: localhost
   port: 5432

@@ -26,14 +26,24 @@ Commands:
   serve        Run the API
   relay        Send the waiting events to Kafka
   migrate up   Create or update the database tables
+  token keys   Create the keys for development if they are missing
+  token mint   Print a token for development
   healthcheck  Exit with 0 if the local service is alive
   help         Show this help
 
-Flags of serve, relay, migrate up and healthcheck:
-  --config     Path of the config file (default "config.yaml")
+Flags of all commands except help:
+  --config       Path of the config file (default "config.yaml")
 
 Flags of serve:
-  --with-relay Also run the relay in the same process, for local use
+  --with-relay   Also run the relay in the same process, for local use
+
+Flags of token keys and token mint:
+  --private-key  Path of the private key (default "dev/private.pem")
+
+Flags of token mint:
+  --sub          Who the token is for (default "dev-user")
+  --scope        What the token allows, separated by spaces (default "companies:write")
+  --ttl          How long the token is valid (default 1h)
 `
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -56,7 +66,11 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	}
 
 	name, args := args[0], args[1:]
+	if len(args) > 0 && (name == "migrate" || name == "token") {
+		name, args = name+" "+args[0], args[1:]
+	}
 	var parts app.Parts // what serve and relay run
+	var token tokenCommand
 	serve := func(ctx context.Context, cfg config.Config, stdout io.Writer) error {
 		return app.Serve(ctx, cfg, parts, version, telemetry.NewLogger(stdout, cfg.Log.Level))
 	}
@@ -68,13 +82,12 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	case "relay":
 		parts.Relay = true
 		command = serve
-	case "migrate":
-		if len(args) == 0 || args[0] != "up" {
-			fmt.Fprintf(stderr, "migrate needs a direction: xmapi migrate up\n\n%s", usage)
-			return 2
-		}
-		name, args = "migrate up", args[1:]
+	case "migrate up":
 		command = migrate
+	case "token keys":
+		command = token.keys
+	case "token mint":
+		command = token.mint
 	case "healthcheck":
 		command = healthcheck
 	case "help", "-h", "--help":
@@ -88,8 +101,14 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configPath := flags.String("config", "config.yaml", "path of the config file")
-	if name == "serve" {
+	switch name {
+	case "serve":
 		flags.BoolVar(&parts.Relay, "with-relay", false, "also run the relay in this process")
+	case "token keys":
+		token.addKeyFlag(flags)
+	case "token mint":
+		token.addKeyFlag(flags)
+		token.addMintFlags(flags)
 	}
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return 0

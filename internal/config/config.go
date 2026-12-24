@@ -26,6 +26,7 @@ const envPrefix = "XMAPI_"
 type Config struct {
 	HTTP      HTTP      `koanf:"http"`
 	Admin     Admin     `koanf:"admin"`
+	Auth      Auth      `koanf:"auth"`
 	Database  Database  `koanf:"database"`
 	Kafka     Kafka     `koanf:"kafka"`
 	Relay     Relay     `koanf:"relay"`
@@ -47,6 +48,13 @@ type HTTP struct {
 // Admin configures the internal server for health checks and metrics.
 type Admin struct {
 	Addr string `koanf:"addr"`
+}
+
+// Auth says which tokens the API accepts.
+type Auth struct {
+	PublicKeyFile string `koanf:"public_key_file"` // PEM, P-256
+	Issuer        string `koanf:"issuer"`
+	Audience      string `koanf:"audience"`
 }
 
 // Database configures the connections to PostgreSQL.
@@ -158,6 +166,10 @@ func (c Config) validate() error {
 		checkPositive("http.idle_timeout", c.HTTP.IdleTimeout),
 		checkPositive("http.max_header_bytes", c.HTTP.MaxHeaderBytes),
 		checkAddr("admin.addr", c.Admin.Addr),
+		checkNotEmpty("auth.public_key_file", c.Auth.PublicKeyFile),
+		// The JWT library would not check an empty issuer at all.
+		checkNotEmpty("auth.issuer", c.Auth.Issuer),
+		checkNotEmpty("auth.audience", c.Auth.Audience),
 		c.Database.validate(),
 		c.Kafka.validate(),
 		checkPositive("relay.batch_size", c.Relay.BatchSize),
