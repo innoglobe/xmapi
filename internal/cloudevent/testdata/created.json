@@ -1,0 +1,24 @@
+{
+  "specversion": "1.0",
+  "id": "0194f3c2-8b00-7c11-a1d2-0e5f6a7b8c9d",
+  "source": "xmapi",
+  "type": "com.xm.company.created",
+  "subject": "0194f3c2-7a1e-7b3c-9a51-3f0c2d1e8b7a",
+  "time": "2026-12-24T10:00:00.123456Z",
+  "datacontenttype": "application/json",
+  "actor": "user-123",
+  "data": {
+    "version": 1,
+    "company": {
+      "id": "0194f3c2-7a1e-7b3c-9a51-3f0c2d1e8b7a",
+      "name": "Ωmega & Söhne",
+      "description": "Line one\n\"Line\" two",
+      "amountOfEmployees": 50,
+      "registered": true,
+      "type": "Sole Proprietorship",
+      "version": 1,
+      "createdAt": "2026-12-24T10:00:00.123456Z",
+      "updatedAt": "2026-12-24T10:00:00.123456Z"
+    }
+  }
+}
