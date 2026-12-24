@@ -80,7 +80,7 @@ func TestCompaniesTableRejectsInvalidRows(t *testing.T) {
 	insert := func(column, value string) error {
 		values := map[string]string{
 			"id": "gen_random_uuid()", "name": "'Acme'", "name_key": "gen_random_uuid()::text", "description": "NULL",
-			"amount_of_employees": "0", "registered": "true", "type": "'NonProfit'", "version": "1",
+			"employees": "0", "registered": "true", "type": "'NonProfit'", "version": "1",
 			"created_at": "now()", "updated_at": "now()",
 		}
 		if column != "" {
@@ -107,12 +107,12 @@ func TestCompaniesTableRejectsInvalidRows(t *testing.T) {
 		{"name", "repeat('a', 16)", check},
 		{"description", "''", check},
 		{"description", "repeat('a', 3001)", check},
-		{"amount_of_employees", "-1", check},
+		{"employees", "-1", check},
 		{"type", "'GmbH'", check},
 		{"version", "0", check},
 		{"name", "NULL", notNull},
 		{"name_key", "NULL", notNull},
-		{"amount_of_employees", "NULL", notNull},
+		{"employees", "NULL", notNull},
 		{"registered", "NULL", notNull},
 		{"type", "NULL", notNull},
 		{"version", "NULL", notNull},

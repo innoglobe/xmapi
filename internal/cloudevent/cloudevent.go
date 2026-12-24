@@ -33,15 +33,15 @@ type data struct {
 // snapshot has the same fields as a company in the API. It is a separate type,
 // so that a change of the API does not silently change the events.
 type snapshot struct {
-	ID                uuid.UUID `json:"id"`
-	Name              string    `json:"name"`
-	Description       *string   `json:"description"` // null if there is none
-	AmountOfEmployees int64     `json:"amountOfEmployees"`
-	Registered        bool      `json:"registered"`
-	Type              string    `json:"type"`
-	Version           int64     `json:"version"`
-	CreatedAt         time.Time `json:"createdAt"`
-	UpdatedAt         time.Time `json:"updatedAt"`
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Description *string   `json:"description"` // null if there is none
+	Employees   int64     `json:"employees"`
+	Registered  bool      `json:"registered"`
+	Type        string    `json:"type"`
+	Version     int64     `json:"version"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 // Encode returns the event as CloudEvents JSON.
@@ -73,14 +73,14 @@ func Encode(ev company.Event) ([]byte, error) {
 
 func newSnapshot(c company.Company) snapshot {
 	s := snapshot{
-		ID:                c.ID,
-		Name:              c.Name.String(),
-		AmountOfEmployees: c.Employees.Int64(),
-		Registered:        c.Registered,
-		Type:              c.Type.String(),
-		Version:           c.Version,
-		CreatedAt:         c.CreatedAt,
-		UpdatedAt:         c.UpdatedAt,
+		ID:         c.ID,
+		Name:       c.Name.String(),
+		Employees:  c.Employees.Int64(),
+		Registered: c.Registered,
+		Type:       c.Type.String(),
+		Version:    c.Version,
+		CreatedAt:  c.CreatedAt,
+		UpdatedAt:  c.UpdatedAt,
 	}
 	if d := c.Description.String(); d != "" {
 		s.Description = &d

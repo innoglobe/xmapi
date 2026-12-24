@@ -4,7 +4,7 @@ CREATE TABLE companies (
     name                text        NOT NULL CHECK (char_length(name) BETWEEN 1 AND 15),
     name_key            text        NOT NULL, -- the name without case differences, computed by the service
     description         text        CHECK (char_length(description) BETWEEN 1 AND 3000), -- NULL if there is none
-    amount_of_employees integer     NOT NULL CHECK (amount_of_employees >= 0),
+    employees           integer     NOT NULL CHECK (employees >= 0),
     registered          boolean     NOT NULL,
     type                text        NOT NULL CHECK (type IN
                           ('Corporations', 'NonProfit', 'Cooperative', 'Sole Proprietorship')),

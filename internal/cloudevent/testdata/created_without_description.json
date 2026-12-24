@@ -13,7 +13,7 @@
       "id": "0194f3c2-7a1e-7b3c-9a51-3f0c2d1e8b7a",
       "name": "Ωmega & Söhne",
       "description": null,
-      "amountOfEmployees": 50,
+      "employees": 50,
       "registered": true,
       "type": "Sole Proprietorship",
       "version": 1,

@@ -15,7 +15,7 @@ type companyRow struct {
 	ID          uuid.UUID `db:"id"`
 	Name        string    `db:"name"`
 	Description *string   `db:"description"` // nil if there is none
-	Employees   int64     `db:"amount_of_employees"`
+	Employees   int64     `db:"employees"`
 	Registered  bool      `db:"registered"`
 	Type        string    `db:"type"`
 	Version     int64     `db:"version"`
@@ -26,7 +26,7 @@ type companyRow struct {
 // selectCompany names the columns instead of using *, so that a migration can
 // add one while an older version of the service is still running.
 const selectCompany = `
-	SELECT id, name, description, amount_of_employees, registered, type, version, created_at, updated_at
+	SELECT id, name, description, employees, registered, type, version, created_at, updated_at
 	FROM companies
 	WHERE id = $1`
 

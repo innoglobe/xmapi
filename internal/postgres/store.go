@@ -49,7 +49,7 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (company.Company, error) 
 func (s *Store) Create(ctx context.Context, c company.Company, ev company.Event) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO companies (id, name, name_key, description, amount_of_employees, registered, type,
+			INSERT INTO companies (id, name, name_key, description, employees, registered, type,
 				version, created_at, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 			c.ID, c.Name.String(), c.Name.Key(), nullable(c.Description.String()), c.Employees.Int64(),
@@ -83,7 +83,7 @@ func (s *Store) Update(
 		result = next
 		_, err = tx.Exec(ctx, `
 			UPDATE companies
-			SET name = $2, name_key = $3, description = $4, amount_of_employees = $5, registered = $6,
+			SET name = $2, name_key = $3, description = $4, employees = $5, registered = $6,
 				type = $7, version = $8, updated_at = $9
 			WHERE id = $1`,
 			id, next.Name.String(), next.Name.Key(), nullable(next.Description.String()), next.Employees.Int64(),

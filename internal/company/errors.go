@@ -22,7 +22,7 @@ var (
 const (
 	FieldName        = "name"
 	FieldDescription = "description"
-	FieldEmployees   = "amountOfEmployees"
+	FieldEmployees   = "employees"
 	FieldRegistered  = "registered"
 	FieldType        = "type"
 )
