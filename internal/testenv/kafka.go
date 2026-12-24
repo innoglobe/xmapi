@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ type Kafka struct {
 	Addr      string // stays the same when the broker is restarted
 	listener  net.Listener
 	container testcontainers.Container
+	network   sync.RWMutex // locked while the network hangs
 }
 
 // StartKafka starts a broker. The caller must stop it.
@@ -86,10 +88,10 @@ func (k *Kafka) forward(ctx context.Context) {
 			}
 			defer broker.Close()
 			go func() {
-				_, _ = io.Copy(broker, conn)
+				_, _ = io.Copy(hangingConn{broker, &k.network}, conn)
 				_ = broker.Close() // ends the copy below
 			}()
-			_, _ = io.Copy(conn, broker)
+			_, _ = io.Copy(hangingConn{conn, &k.network}, broker)
 		}()
 	}
 }
@@ -128,31 +130,62 @@ func (k *Kafka) CreateTopic(ctx context.Context, name string) error {
 	return err
 }
 
-// Read returns the first n records of a topic that have one of the keys.
-func (k *Kafka) Read(t *testing.T, topic string, n int, keys ...string) []*kgo.Record {
+// Restart kills the broker, calls meanwhile and starts the broker again. Tests
+// that run at the same time lose the broker too.
+func (k *Kafka) Restart(t *testing.T, meanwhile func()) {
+	t.Helper()
+	var now time.Duration
+	if err := k.container.Stop(t.Context(), &now); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := k.container.Start(context.WithoutCancel(t.Context())); err != nil {
+			t.Error(err)
+		}
+	}()
+	meanwhile()
+}
+
+// Hang calls meanwhile while nothing gets through to the broker or back, but all
+// connections stay open. Tests that run at the same time lose the broker too.
+func (k *Kafka) Hang(meanwhile func()) {
+	k.network.Lock()
+	defer k.network.Unlock()
+	meanwhile()
+}
+
+// hangingConn does not send anything while the network is locked.
+type hangingConn struct {
+	net.Conn
+	network *sync.RWMutex
+}
+
+func (c hangingConn) Write(p []byte) (int, error) {
+	c.network.RLock()
+	defer c.network.RUnlock()
+	return c.Conn.Write(p)
+}
+
+// Read passes the records of a topic to visit, beginning with the oldest, until
+// visit returns true.
+func (k *Kafka) Read(t *testing.T, topic string, visit func(*kgo.Record) (done bool)) {
 	t.Helper()
 	client, err := kgo.NewClient(kgo.SeedBrokers(k.Addr), kgo.ConsumeTopics(topic))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	wanted := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		wanted[key] = true
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), kafkaTimeout)
 	defer cancel()
-	var records []*kgo.Record
-	for len(records) < n {
+	for {
 		fetches := client.PollFetches(ctx)
 		if ctx.Err() != nil {
-			t.Fatalf("got %d records with the keys %v, want %d", len(records), keys, n)
+			t.Fatalf("some records of the topic %s did not arrive", topic)
 		}
-		fetches.EachRecord(func(r *kgo.Record) {
-			if wanted[string(r.Key)] {
-				records = append(records, r)
+		for r := range fetches.RecordsAll() {
+			if visit(r) {
+				return
 			}
-		})
+		}
 	}
-	return records
 }

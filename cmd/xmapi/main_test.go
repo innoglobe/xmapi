@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,6 +60,58 @@ func TestRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPartsOfTheService(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		args       []string
+		api, relay bool
+	}{
+		{args: []string{"serve"}, api: true},
+		{args: []string{"serve", "--with-relay"}, api: true, relay: true},
+		{args: []string{"relay"}, relay: true},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			t.Parallel()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			stdout, stderr := stopAfterStart{stop: stop}, bytes.Buffer{}
+			environ := []string{
+				"XMAPI_HTTP__ADDR=127.0.0.1:0", "XMAPI_ADMIN__ADDR=127.0.0.1:0",
+				"XMAPI_DATABASE__PORT=1", "XMAPI_KAFKA__BROKERS=127.0.0.1:1",
+				"XMAPI_TELEMETRY__OTLP_ENDPOINT=", "XMAPI_SHUTDOWN__DRAIN_DELAY=0s",
+			}
+			if got := run(ctx, append(tt.args, configFlag), environ, &stdout, &stderr); got != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr: %s", got, &stderr)
+			}
+			var started struct {
+				APIAddr string `json:"api_addr"`
+				Relay   bool   `json:"relay"`
+			}
+			if err := json.Unmarshal(stdout.line, &started); err != nil {
+				t.Fatal(err)
+			}
+			if api := started.APIAddr != ""; api != tt.api || started.Relay != tt.relay {
+				t.Errorf("api = %t, relay = %t; want %t, %t", api, started.Relay, tt.api, tt.relay)
+			}
+		})
+	}
+}
+
+// stopAfterStart is a log that stops the service when it has started.
+type stopAfterStart struct {
+	stop context.CancelFunc
+	line []byte // the message about the start
+}
+
+func (s *stopAfterStart) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"msg":"starting"`)) {
+		s.line = bytes.Clone(p)
+		s.stop()
+	}
+	return len(p), nil
 }
 
 func TestHealthcheck(t *testing.T) {
