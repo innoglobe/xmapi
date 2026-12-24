@@ -21,6 +21,16 @@ run migrate: export XMAPI_DATABASE__PASSWORD ?= xmapi
 db: ## Start a local PostgreSQL in Docker
 	docker compose up -d --wait postgres
 
+.PHONY: kafka
+kafka: ## Start a local Kafka in Docker and create the topic
+	docker compose run --rm kafka-init
+
+.PHONY: events
+events: ## Print the events in the local Kafka, until Ctrl-C
+	docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
+		--topic xm.companies.v1 --from-beginning \
+		--formatter-property print.headers=true --formatter-property print.key=true
+
 .PHONY: migrate
 migrate: ## Create or update the tables of the local database
 	go run ./cmd/xmapi migrate up
