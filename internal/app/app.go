@@ -14,6 +14,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 
+	"github.com/innoglobe/xmapi/internal/auth"
 	"github.com/innoglobe/xmapi/internal/company"
 	"github.com/innoglobe/xmapi/internal/config"
 	"github.com/innoglobe/xmapi/internal/httpapi"
@@ -69,6 +70,13 @@ func Serve(ctx context.Context, cfg config.Config, parts Parts, version string, 
 		s.relay = relay.Run
 	}
 
+	var tokens *auth.Verifier
+	if parts.API {
+		if tokens, err = auth.NewVerifier(cfg.Auth); err != nil {
+			return fmt.Errorf("setting up the login: %w", err)
+		}
+	}
+
 	// Listen before serving, so that a port in use fails the start.
 	var lc net.ListenConfig
 	s.adminListener, err = lc.Listen(ctx, "tcp", cfg.Admin.Addr)
@@ -84,6 +92,7 @@ func Serve(ctx context.Context, cfg config.Config, parts Parts, version string, 
 		store := postgres.NewStore(pool, cfg.Database.AcquireTimeout, tel.Propagator())
 		s.api = httpapi.NewHandler(httpapi.Options{
 			Companies:      company.NewService(store, time.Now, uuid.NewV7),
+			Tokens:         tokens,
 			Logger:         logger,
 			TracerProvider: tel.TracerProvider(),
 			MeterProvider:  tel.MeterProvider(),

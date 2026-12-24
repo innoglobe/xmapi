@@ -23,23 +23,21 @@ type CompanyService interface {
 const (
 	jsonType       = "application/json"
 	mergePatchType = "application/merge-patch+json"
-
-	// anonymous is the actor of all changes until the API checks who is calling.
-	anonymous = "anonymous"
 )
 
 // api has the handlers of the public API.
 type api struct {
 	companies CompanyService
+	tokens    TokenVerifier
 	logger    *slog.Logger
 }
 
 func (a *api) routes() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.Handle("POST /v1/companies", a.handler(a.create))
+	mux.Handle("POST /v1/companies", a.handler(a.withActor(a.create)))
 	mux.Handle("GET /v1/companies/{id}", a.handler(a.get)) // also matches HEAD
-	mux.Handle("PATCH /v1/companies/{id}", a.handler(a.patch))
-	mux.Handle("DELETE /v1/companies/{id}", a.handler(a.delete))
+	mux.Handle("PATCH /v1/companies/{id}", a.handler(a.withActor(a.patch)))
+	mux.Handle("DELETE /v1/companies/{id}", a.handler(a.withActor(a.delete)))
 	return mux
 }
 
@@ -53,12 +51,12 @@ func (a *api) handler(h func(http.ResponseWriter, *http.Request) error) http.Han
 	})
 }
 
-func (a *api) create(w http.ResponseWriter, r *http.Request) error {
+func (a *api) create(w http.ResponseWriter, r *http.Request, actor string) error {
 	fields, err := readFields(w, r, jsonType)
 	if err != nil {
 		return err
 	}
-	c, err := a.companies.Create(r.Context(), company.CreateCommand{Fields: fields, Actor: anonymous})
+	c, err := a.companies.Create(r.Context(), company.CreateCommand{Fields: fields, Actor: actor})
 	if err != nil {
 		return err
 	}
@@ -89,7 +87,7 @@ func (a *api) get(w http.ResponseWriter, r *http.Request) error {
 	return writeCompany(w, http.StatusOK, c)
 }
 
-func (a *api) patch(w http.ResponseWriter, r *http.Request) error {
+func (a *api) patch(w http.ResponseWriter, r *http.Request, actor string) error {
 	id, err := companyID(r)
 	if err != nil {
 		return err
@@ -103,14 +101,14 @@ func (a *api) patch(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	c, err := a.companies.Patch(r.Context(),
-		company.PatchCommand{ID: id, IfMatch: precondition, Fields: fields, Actor: anonymous})
+		company.PatchCommand{ID: id, IfMatch: precondition, Fields: fields, Actor: actor})
 	if err != nil {
 		return err
 	}
 	return writeCompany(w, http.StatusOK, c)
 }
 
-func (a *api) delete(w http.ResponseWriter, r *http.Request) error {
+func (a *api) delete(w http.ResponseWriter, r *http.Request, actor string) error {
 	id, err := companyID(r)
 	if err != nil {
 		return err
@@ -119,7 +117,7 @@ func (a *api) delete(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	err = a.companies.Delete(r.Context(), company.DeleteCommand{ID: id, IfMatch: precondition, Actor: anonymous})
+	err = a.companies.Delete(r.Context(), company.DeleteCommand{ID: id, IfMatch: precondition, Actor: actor})
 	if err != nil {
 		return err
 	}

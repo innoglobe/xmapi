@@ -55,17 +55,18 @@ func newAPI(t testing.TB) (http.Handler, *companytest.Store) {
 	return NewHandler(opts), store
 }
 
-// do sends a request. The headers are pairs of name and value. A body is JSON
-// unless the headers say something else.
+// do sends a request. The headers are pairs of name and value. Unless they say
+// something else, a body is JSON and the caller may change companies.
 func do(t testing.TB, h http.Handler, method, path, body string, headers ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 	if body != "" {
 		req.Header.Set("Content-Type", jsonType)
 	}
+	req.Header.Set("Authorization", "Bearer write-token")
 	for pair := range slices.Chunk(headers, 2) {
-		if pair[0] == "Content-Type" {
-			req.Header.Del("Content-Type")
+		if pair[0] == "Content-Type" || pair[0] == "Authorization" {
+			req.Header.Del(pair[0])
 		}
 		req.Header.Add(pair[0], pair[1])
 	}
@@ -121,8 +122,8 @@ func TestLifeOfACompany(t *testing.T) {
 		t.Fatalf("%d events, want 3", len(events))
 	}
 	for i, ev := range events {
-		if ev.Version != int64(i+1) || ev.Actor != anonymous {
-			t.Errorf("event %d: version %d by %q, want version %d by %q", i, ev.Version, ev.Actor, i+1, anonymous)
+		if ev.Version != int64(i+1) || ev.Actor != testActor {
+			t.Errorf("event %d: version %d by %q, want version %d by %q", i, ev.Version, ev.Actor, i+1, testActor)
 		}
 	}
 }

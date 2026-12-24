@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -40,23 +41,40 @@ func requestID(w http.ResponseWriter) slog.Attr {
 	return slog.String("request_id", w.Header().Get(requestIDHeader))
 }
 
+// actorKey is the context key under which logAccess waits for the actor.
+type actorKey struct{}
+
+// setLoggedActor tells the access log who is calling. Handlers get the actor as
+// an argument and never from here.
+func setLoggedActor(ctx context.Context, actor string) {
+	if p, ok := ctx.Value(actorKey{}).(*string); ok {
+		*p = actor
+	}
+}
+
 // logAccess writes one line per request.
 func logAccess(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, start := r.Context(), time.Now()
+		start := time.Now()
+		var actor string // stays empty if nobody asks for a token
+		ctx := context.WithValue(r.Context(), actorKey{}, &actor)
 		rec := &recorder{ResponseWriter: w}
 		// Deferred, so that a response that is cut off has a line too.
 		defer func() {
-			logger.LogAttrs(ctx, slog.LevelInfo, "request",
+			attrs := []slog.Attr{
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
 				slog.Int("status", rec.status),
 				slog.Int64("size", rec.size),
 				slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
 				requestID(w),
-			)
+			}
+			if actor != "" {
+				attrs = append(attrs, slog.String("actor", actor))
+			}
+			logger.LogAttrs(ctx, slog.LevelInfo, "request", attrs...)
 		}()
-		next.ServeHTTP(rec, r)
+		next.ServeHTTP(rec, r.WithContext(ctx))
 	})
 }
 

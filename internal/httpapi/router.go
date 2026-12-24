@@ -18,6 +18,7 @@ const maxBodySize = 64 << 10
 // Options holds what the public API handler depends on.
 type Options struct {
 	Companies      CompanyService
+	Tokens         TokenVerifier
 	Logger         *slog.Logger
 	TracerProvider trace.TracerProvider
 	MeterProvider  metric.MeterProvider
@@ -26,7 +27,7 @@ type Options struct {
 
 // NewHandler returns the handler of the public API.
 func NewHandler(opts Options) http.Handler {
-	a := &api{companies: opts.Companies, logger: opts.Logger}
+	a := &api{companies: opts.Companies, tokens: opts.Tokens, logger: opts.Logger}
 	return withMiddleware(a.routes(), opts)
 }
 

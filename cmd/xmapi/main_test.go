@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/innoglobe/xmapi/internal/auth"
 )
 
 const configFlag = "--config=../../config.yaml"
@@ -64,6 +67,11 @@ func TestRun(t *testing.T) {
 
 func TestPartsOfTheService(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
+	publicKey := filepath.Join(dir, "public.pem")
+	if err := auth.EnsureKeys(filepath.Join(dir, "private.pem"), publicKey); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		args       []string
 		api, relay bool
@@ -80,6 +88,7 @@ func TestPartsOfTheService(t *testing.T) {
 			stdout, stderr := stopAfterStart{stop: stop}, bytes.Buffer{}
 			environ := []string{
 				"XMAPI_HTTP__ADDR=127.0.0.1:0", "XMAPI_ADMIN__ADDR=127.0.0.1:0",
+				"XMAPI_AUTH__PUBLIC_KEY_FILE=" + publicKey,
 				"XMAPI_DATABASE__PORT=1", "XMAPI_KAFKA__BROKERS=127.0.0.1:1",
 				"XMAPI_TELEMETRY__OTLP_ENDPOINT=", "XMAPI_SHUTDOWN__DRAIN_DELAY=0s",
 			}

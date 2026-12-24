@@ -11,12 +11,15 @@ info:
     response is the version. Send it back in `If-Match` to make sure that you do not overwrite a
     change that you have not seen.
 
+    **Login.** Everybody can read. A create, a change and a delete need a token (JWT) with the scope
+    `companies:write`.
+
     **Errors** have the format of RFC 9457, `application/problem+json`. The `traceId` helps to find
     the request in the logs and traces.
 servers:
   - url: http://localhost:8080
     description: Local
-security: [] # there is no login yet
+security: [] # for reading; the other operations have their own
 tags:
   - name: Companies
     description: The companies and their changes
@@ -27,6 +30,7 @@ paths:
       tags: [Companies]
       operationId: createCompany
       summary: Create a company
+      security: [{ token: ["companies:write"] }]
       parameters:
         - $ref: "#/components/parameters/RequestID"
       requestBody:
@@ -52,6 +56,10 @@ paths:
                 $ref: "#/components/schemas/Company"
         "400":
           $ref: "#/components/responses/Malformed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/NameTaken"
         "413":
@@ -118,6 +126,7 @@ paths:
       tags: [Companies]
       operationId: patchCompany
       summary: Change some fields of a company
+      security: [{ token: ["companies:write"] }]
       description: |
         A JSON Merge Patch (RFC 7396): fields that are missing in the body stay as they are, and
         `null` removes the description. A patch that changes nothing keeps the version and produces
@@ -147,6 +156,10 @@ paths:
                 $ref: "#/components/schemas/Company"
         "400":
           $ref: "#/components/responses/Malformed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -167,6 +180,7 @@ paths:
       tags: [Companies]
       operationId: deleteCompany
       summary: Delete a company
+      security: [{ token: ["companies:write"] }]
       parameters:
         - $ref: "#/components/parameters/IfMatch"
       responses:
@@ -177,6 +191,10 @@ paths:
               $ref: "#/components/headers/RequestID"
         "400":
           $ref: "#/components/responses/Malformed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "412":
@@ -187,6 +205,15 @@ paths:
           $ref: "#/components/responses/Unavailable"
 
 components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Signed with ES256. It needs `iss` and `aud` as configured, `exp`, `sub` (1 to 255 characters)
+        and `scope`. `make token` prints one for development.
+
   parameters:
     RequestID:
       name: X-Request-ID
@@ -306,6 +333,24 @@ components:
       description: >-
         The request cannot be understood: invalid JSON, a body that is not an object, a field that
         is unknown or there twice, an invalid ID, or an invalid `If-Match` or `If-None-Match`
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unauthorized:
+      description: There is no token, or it is not valid or has expired
+      headers:
+        WWW-Authenticate:
+          description: '`Bearer`, with `error="invalid_token"` if there was a token'
+          schema: { type: string }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Forbidden:
+      description: The token does not have the scope `companies:write`
+      headers:
+        WWW-Authenticate:
+          description: Says which scope is missing
+          schema: { type: string }
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

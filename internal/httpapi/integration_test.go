@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/innoglobe/xmapi/internal/auth"
 	"github.com/innoglobe/xmapi/internal/company"
 	"github.com/innoglobe/xmapi/internal/config"
 	"github.com/innoglobe/xmapi/internal/postgres"
@@ -43,6 +45,11 @@ func runWithServer(m *testing.M) int {
 // newDatabaseAPI returns the complete API on a database.
 func newDatabaseAPI(t *testing.T, cfg config.Database) http.Handler {
 	t.Helper()
+	return NewHandler(databaseOptions(t, cfg))
+}
+
+func databaseOptions(t *testing.T, cfg config.Database) Options {
+	t.Helper()
 	opts, _, _ := newOptions(t)
 	pool, err := postgres.NewPool(t.Context(), cfg, opts.TracerProvider, opts.MeterProvider)
 	if err != nil {
@@ -51,7 +58,7 @@ func newDatabaseAPI(t *testing.T, cfg config.Database) http.Handler {
 	t.Cleanup(pool.Close)
 	store := postgres.NewStore(pool, cfg.AcquireTimeout, opts.Propagator)
 	opts.Companies = company.NewService(store, time.Now, uuid.NewV7)
-	return NewHandler(opts)
+	return opts
 }
 
 // The database must not change anything on the way, such as the precision of
@@ -78,6 +85,48 @@ func TestReadsWhatWasWritten(t *testing.T) {
 	conn := testenv.Connect(t, cfg)
 	if n := testenv.QueryInt(t, conn, "SELECT count(*) FROM outbox WHERE traceparent LIKE '00-"+traceID+"-%'"); n != 3 {
 		t.Errorf("%d events have the trace of their request, want 3", n)
+	}
+}
+
+// From the token to the event, without any fakes.
+func TestSubjectBecomesActor(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	private := filepath.Join(dir, "private.pem")
+	login := config.Auth{PublicKeyFile: filepath.Join(dir, "public.pem"), Issuer: "test", Audience: "xmapi"}
+	if err := auth.EnsureKeys(private, login.PublicKeyFile); err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := auth.NewVerifier(login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := server.NewDatabase(t)
+	opts := databaseOptions(t, cfg)
+	opts.Tokens = tokens
+	h := NewHandler(opts)
+
+	path := "/v1/companies"
+	for i, request := range []struct{ method, subject, body string }{
+		{http.MethodPost, "alice", acme},
+		{http.MethodPatch, "βασίλης <b@example.com>", `{"employees":1}`},
+		{http.MethodDelete, "carol", ""},
+	} {
+		token, err := auth.Mint(login, private, request.subject, "companies:write", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := do(t, h, request.method, path, request.body, "Authorization", "Bearer "+token)
+		if rec.Code >= 300 {
+			t.Fatalf("%s = %d %s", request.method, rec.Code, rec.Body)
+		}
+		if i == 0 {
+			path = rec.Header().Get("Location")
+		}
+		if n := testenv.QueryInt(t, testenv.Connect(t, cfg),
+			"SELECT count(*) FROM outbox WHERE payload->>'actor' = $1", request.subject); n != 1 {
+			t.Errorf("%s: %d events by %s, want 1", request.method, n, request.subject)
+		}
 	}
 }
 

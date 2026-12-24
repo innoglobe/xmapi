@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/innoglobe/xmapi/internal/auth"
 	"github.com/innoglobe/xmapi/internal/config"
 	"github.com/innoglobe/xmapi/internal/telemetry"
 )
@@ -23,7 +25,13 @@ const testTimeout = 5 * time.Second
 
 var everything = Parts{API: true, Relay: true} //nolint:gochecknoglobals // a constant in all but name
 
-func testConfig() config.Config {
+func testConfig(t *testing.T) config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	publicKey := filepath.Join(dir, "public.pem")
+	if err := auth.EnsureKeys(filepath.Join(dir, "private.pem"), publicKey); err != nil {
+		t.Fatal(err)
+	}
 	return config.Config{
 		HTTP: config.HTTP{
 			Addr:              "127.0.0.1:0",
@@ -34,6 +42,7 @@ func testConfig() config.Config {
 			MaxHeaderBytes:    16 << 10,
 		},
 		Admin: config.Admin{Addr: "127.0.0.1:0"},
+		Auth:  config.Auth{PublicKeyFile: publicKey, Issuer: "test", Audience: "test"},
 		// Nobody listens on this port.
 		Database: config.Database{
 			Host: "127.0.0.1", Port: 1, Name: "xmapi", User: "xmapi", SSLMode: "disable", MaxConns: 2,
@@ -154,7 +163,7 @@ func waitForStatus(t *testing.T, url string, want int) {
 func TestShutdownWaitsForRequests(t *testing.T) {
 	t.Parallel()
 	started, release := make(chan struct{}), make(chan struct{})
-	svc := start(t, testConfig(), func(w http.ResponseWriter, r *http.Request) {
+	svc := start(t, testConfig(t), func(w http.ResponseWriter, r *http.Request) {
 		close(started)
 		<-release
 		if r.Context().Err() != nil {
@@ -186,7 +195,7 @@ func TestRelayStopsBetweenAPIAndDatabase(t *testing.T) {
 	t.Parallel()
 	requestStarted, releaseRequest := make(chan struct{}), make(chan struct{})
 	relayStopping, releaseRelay := make(chan struct{}), make(chan struct{})
-	svc := startWithRelay(t, testConfig(),
+	svc := startWithRelay(t, testConfig(t),
 		func(http.ResponseWriter, *http.Request) {
 			close(requestStarted)
 			<-releaseRequest
@@ -223,7 +232,7 @@ func TestRelayStopsBetweenAPIAndDatabase(t *testing.T) {
 
 func TestReadinessFollowsTheDatabase(t *testing.T) {
 	t.Parallel()
-	svc := start(t, testConfig(), nil)
+	svc := start(t, testConfig(t), nil)
 	waitForStatus(t, svc.adminURL+"/readyz", http.StatusOK)
 	svc.db.down.Store(true)
 	waitForStatus(t, svc.adminURL+"/readyz", http.StatusServiceUnavailable)
@@ -244,7 +253,7 @@ func TestReadinessFollowsTheDatabase(t *testing.T) {
 
 func TestDrainKeepsServing(t *testing.T) {
 	t.Parallel()
-	cfg := testConfig()
+	cfg := testConfig(t)
 	cfg.Shutdown.DrainDelay = time.Second
 	svc := start(t, cfg, func(http.ResponseWriter, *http.Request) {})
 	waitForStatus(t, svc.adminURL+"/readyz", http.StatusOK)
@@ -261,7 +270,7 @@ func TestDrainKeepsServing(t *testing.T) {
 
 func TestShutdownCancelsSlowRequests(t *testing.T) {
 	t.Parallel()
-	cfg := testConfig()
+	cfg := testConfig(t)
 	cfg.Shutdown.HTTPTimeout = 50 * time.Millisecond
 	started, cancelled := make(chan struct{}), make(chan struct{})
 	svc := start(t, cfg, func(_ http.ResponseWriter, r *http.Request) {
@@ -281,7 +290,7 @@ func TestShutdownCancelsSlowRequests(t *testing.T) {
 
 func TestServerErrorsAreLoggedAsJSON(t *testing.T) {
 	t.Parallel()
-	svc := start(t, testConfig(), func(http.ResponseWriter, *http.Request) { panic("boom") })
+	svc := start(t, testConfig(t), func(http.ResponseWriter, *http.Request) { panic("boom") })
 	get(t.Context(), svc.apiURL)
 	svc.stop()
 	if err := receive(t, svc.done, "the shutdown"); err != nil {
@@ -306,7 +315,7 @@ func TestServe(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	logs := &syncBuffer{}
-	go func() { done <- Serve(ctx, testConfig(), everything, "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
+	go func() { done <- Serve(ctx, testConfig(t), everything, "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
 	cancel()
 	// Cancelling this early may also stop the start itself, which is fine.
 	if err := receive(t, done, "Serve"); err != nil && !errors.Is(err, context.Canceled) {
@@ -320,16 +329,17 @@ func TestServeWithoutDependencies(t *testing.T) {
 	t.Parallel()
 	taken := listen(t)
 	defer taken.Close()
-	onlyRelay := testConfig()
+	onlyRelay := testConfig(t)
 	onlyRelay.HTTP.Addr = taken.Addr().String() // fails the start if the API is opened
+	onlyRelay.Auth.PublicKeyFile = ""           // a relay has no callers
 	tests := []struct {
 		name  string
 		cfg   config.Config
 		parts Parts
 	}{
-		{"api", testConfig(), Parts{API: true}},
+		{"api", testConfig(t), Parts{API: true}},
 		{"relay", onlyRelay, Parts{Relay: true}},
-		{"both", testConfig(), everything},
+		{"both", testConfig(t), everything},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -404,7 +414,7 @@ func TestServePortInUse(t *testing.T) {
 	taken := listen(t)
 	defer taken.Close()
 	for _, server := range []string{"api", "admin"} {
-		cfg := testConfig()
+		cfg := testConfig(t)
 		if server == "api" {
 			cfg.HTTP.Addr = taken.Addr().String()
 		} else {
@@ -419,11 +429,21 @@ func TestServePortInUse(t *testing.T) {
 
 func TestServeWithBadBrokers(t *testing.T) {
 	t.Parallel()
-	cfg := testConfig()
+	cfg := testConfig(t)
 	cfg.Kafka.Brokers = "host:port"
 	err := Serve(t.Context(), cfg, everything, "v1", slog.New(slog.DiscardHandler))
 	if err == nil || !strings.Contains(err.Error(), "setting up the relay") {
 		t.Errorf("Serve = %v, want an error about the relay", err)
+	}
+}
+
+func TestServeWithoutKey(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	cfg.Auth.PublicKeyFile += ".none"
+	err := Serve(t.Context(), cfg, everything, "v1", slog.New(slog.DiscardHandler))
+	if err == nil || !strings.Contains(err.Error(), "setting up the login") {
+		t.Errorf("Serve = %v, want an error about the login", err)
 	}
 }
 

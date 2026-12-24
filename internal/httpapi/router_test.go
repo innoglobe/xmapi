@@ -26,6 +26,7 @@ func newOptions(t testing.TB) (Options, *tracetest.SpanRecorder, *telemetry.Tele
 	}
 	spans := tracetest.NewSpanRecorder()
 	return Options{
+		Tokens:         fakeTokens{},
 		Logger:         slog.New(slog.DiscardHandler),
 		TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
 		MeterProvider:  tel.MeterProvider(),
