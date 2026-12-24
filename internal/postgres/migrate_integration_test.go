@@ -12,11 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3/lock"
+
+	"github.com/innoglobe/xmapi/internal/testenv"
 )
 
 func TestMigrate(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, emptyDB)
+	cfg := server.NewEmptyDatabase(t)
 	var logs strings.Builder
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 
@@ -29,15 +31,15 @@ func TestMigrate(t *testing.T) {
 			t.Errorf("log = %q, want it to contain %q", &logs, want)
 		}
 	}
-	conn := connect(t, cfg)
-	execute(t, conn, "SELECT id FROM companies")
-	execute(t, conn, "SELECT id FROM outbox")
+	conn := testenv.Connect(t, cfg)
+	testenv.Exec(t, conn, "SELECT id FROM companies")
+	testenv.Exec(t, conn, "SELECT id FROM outbox")
 }
 
 // Several instances may start their migration at the same time.
 func TestMigrateConcurrently(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, emptyDB)
+	cfg := server.NewEmptyDatabase(t)
 	var wg sync.WaitGroup
 	for range 3 {
 		wg.Go(func() {
@@ -47,27 +49,27 @@ func TestMigrateConcurrently(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if n := queryInt(t, connect(t, cfg), "SELECT count(*) FROM goose_db_version WHERE version_id = 1"); n != 1 {
+	if n := testenv.QueryInt(t, testenv.Connect(t, cfg), "SELECT count(*) FROM goose_db_version WHERE version_id = 1"); n != 1 {
 		t.Errorf("the migration was recorded %d times, want 1", n)
 	}
 }
 
 func TestMigrateWaitsForTheLock(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, emptyDB)
-	other := connect(t, cfg)
-	execute(t, other, "SELECT pg_advisory_lock($1)", lock.DefaultLockID)
+	cfg := server.NewEmptyDatabase(t)
+	other := testenv.Connect(t, cfg)
+	testenv.Exec(t, other, "SELECT pg_advisory_lock($1)", lock.DefaultLockID)
 
 	ctx, cancel := context.WithTimeout(t.Context(), shortWait)
 	defer cancel()
 	if err := Migrate(ctx, cfg, slog.New(slog.DiscardHandler)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Migrate while another one runs = %v, want it to wait", err)
 	}
-	if n := queryInt(t, other, "SELECT count(*) FROM pg_tables WHERE tablename = 'companies'"); n != 0 {
+	if n := testenv.QueryInt(t, other, "SELECT count(*) FROM pg_tables WHERE tablename = 'companies'"); n != 0 {
 		t.Error("the migration ran without the lock")
 	}
 
-	execute(t, other, "SELECT pg_advisory_unlock($1)", lock.DefaultLockID)
+	testenv.Exec(t, other, "SELECT pg_advisory_unlock($1)", lock.DefaultLockID)
 	if err := Migrate(t.Context(), cfg, slog.New(slog.DiscardHandler)); err != nil {
 		t.Errorf("Migrate = %v", err)
 	}
@@ -76,7 +78,7 @@ func TestMigrateWaitsForTheLock(t *testing.T) {
 // The table repeats the rules of the domain, in case something else writes to it.
 func TestCompaniesTableRejectsInvalidRows(t *testing.T) {
 	t.Parallel()
-	conn := connect(t, newDatabase(t, migratedDB))
+	conn := testenv.Connect(t, server.NewDatabase(t))
 	insert := func(column, value string) error {
 		values := map[string]string{
 			"id": "gen_random_uuid()", "name": "'Acme'", "name_key": "gen_random_uuid()::text", "description": "NULL",

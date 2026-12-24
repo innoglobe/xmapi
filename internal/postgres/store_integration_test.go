@@ -19,19 +19,20 @@ import (
 	"github.com/innoglobe/xmapi/internal/cloudevent"
 	"github.com/innoglobe/xmapi/internal/company"
 	"github.com/innoglobe/xmapi/internal/company/companytest"
+	"github.com/innoglobe/xmapi/internal/testenv"
 )
 
 func TestStoreContract(t *testing.T) {
 	t.Parallel()
 	companytest.TestStore(t, func(t *testing.T) company.Store {
-		return newStore(t, newDatabase(t, migratedDB))
+		return newStore(t, server.NewDatabase(t))
 	})
 }
 
 // The server must know the limits, because it enforces them.
 func TestPoolSettings(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	cfg.LockTimeout, cfg.StatementTimeout, cfg.IdleInTransactionTimeout = 1500*time.Millisecond, 3*time.Second, 10*time.Second
 	pool := newStore(t, cfg).pool
 	for setting, want := range map[string]string{
@@ -57,12 +58,12 @@ func changeTo(next company.Company, ev company.Event) updateFunc {
 
 func countEvents(t *testing.T, conn *pgx.Conn) int {
 	t.Helper()
-	return queryInt(t, conn, "SELECT count(*) FROM outbox")
+	return testenv.QueryInt(t, conn, "SELECT count(*) FROM outbox")
 }
 
 func TestOutboxRows(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 
 	const traceparent, tracestate = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "vendor=value"
@@ -90,7 +91,7 @@ func TestOutboxRows(t *testing.T) {
 		Traceparent, Tracestate string
 		Published               bool
 	}
-	rows, err := connect(t, cfg).Query(t.Context(), `
+	rows, err := testenv.Connect(t, cfg).Query(t.Context(), `
 		SELECT event_id, topic, msg_key, payload::text, coalesce(traceparent, 'NULL'), coalesce(tracestate, 'NULL'),
 			published_at IS NOT NULL
 		FROM outbox ORDER BY id`)
@@ -125,7 +126,7 @@ func TestOutboxRows(t *testing.T) {
 
 func TestNoEventWithoutChange(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 	c := companytest.Create(t, s, "Acme")
 	errFn := errors.New("no")
@@ -147,7 +148,7 @@ func TestNoEventWithoutChange(t *testing.T) {
 	if updateErr != errFn || deleteErr != errFn { //nolint:errorlint // see above
 		t.Errorf("Update = %v, Delete = %v; want the error of the function", updateErr, deleteErr)
 	}
-	if n := countEvents(t, connect(t, cfg)); n != 1 {
+	if n := countEvents(t, testenv.Connect(t, cfg)); n != 1 {
 		t.Errorf("the outbox has %d events, want only the first one", n)
 	}
 }
@@ -155,7 +156,7 @@ func TestNoEventWithoutChange(t *testing.T) {
 // If the event cannot be stored, the change must not be stored either.
 func TestChangeAndEventAreAtomic(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 	c := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
 	ev := companytest.Event(c, company.Created)
@@ -181,14 +182,14 @@ func TestChangeAndEventAreAtomic(t *testing.T) {
 	if _, err := s.Get(t.Context(), other.ID); !errors.Is(err, company.ErrNotFound) {
 		t.Errorf("Get of the company without an event = %v, want ErrNotFound", err)
 	}
-	if n := countEvents(t, connect(t, cfg)); n != 1 {
+	if n := countEvents(t, testenv.Connect(t, cfg)); n != 1 {
 		t.Errorf("the outbox has %d events, want 1", n)
 	}
 }
 
 func TestConcurrentPatchesWithIfMatch(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 	service := company.NewService(s, time.Now, uuid.NewV7)
 	c := companytest.Create(t, s, "Acme")
@@ -219,14 +220,14 @@ func TestConcurrentPatchesWithIfMatch(t *testing.T) {
 	if won != 1 {
 		t.Errorf("%d patches succeeded, want 1", won)
 	}
-	if n := countEvents(t, connect(t, cfg)); n != 2 {
+	if n := countEvents(t, testenv.Connect(t, cfg)); n != 2 {
 		t.Errorf("the outbox has %d events, want 2", n)
 	}
 }
 
 func TestQueriesAreTraced(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	recorder := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	pool := newPool(t, cfg, tp, noopmetric.NewMeterProvider())

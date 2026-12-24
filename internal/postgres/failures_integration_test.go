@@ -21,6 +21,7 @@ import (
 
 	"github.com/innoglobe/xmapi/internal/company"
 	"github.com/innoglobe/xmapi/internal/company/companytest"
+	"github.com/innoglobe/xmapi/internal/testenv"
 )
 
 // shortWait is a time limit that the tests let expire.
@@ -38,18 +39,18 @@ func expectUnavailable(t *testing.T, what string, err error) {
 // lockRow keeps a company locked until the returned function is called.
 func lockRow(t *testing.T, conn *pgx.Conn, id uuid.UUID) (unlock func()) {
 	t.Helper()
-	execute(t, conn, "BEGIN")
-	execute(t, conn, "SELECT 1 FROM companies WHERE id = $1 FOR UPDATE", id)
-	return func() { execute(t, conn, "ROLLBACK") }
+	testenv.Exec(t, conn, "BEGIN")
+	testenv.Exec(t, conn, "SELECT 1 FROM companies WHERE id = $1 FOR UPDATE", id)
+	return func() { testenv.Exec(t, conn, "ROLLBACK") }
 }
 
 func TestLockedCompany(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	cfg.LockTimeout = shortWait
 	s := newStore(t, cfg)
 	c, other := companytest.Create(t, s, "Acme"), companytest.Create(t, s, "Other")
-	unlock := lockRow(t, connect(t, cfg), c.ID)
+	unlock := lockRow(t, testenv.Connect(t, cfg), c.ID)
 
 	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
 	_, updateErr := s.Update(t.Context(), c.ID, changeTo(next, companytest.Event(next, company.Updated)))
@@ -78,7 +79,7 @@ func TestLockedCompany(t *testing.T) {
 // because the other name is free only if the other update succeeds.
 func TestNameSwap(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 	a, b := companytest.Create(t, s, "Name A"), companytest.Create(t, s, "Name B")
 
@@ -105,14 +106,14 @@ func TestNameSwap(t *testing.T) {
 
 	companytest.Expect(t, s, a)
 	companytest.Expect(t, s, b)
-	if n := countEvents(t, connect(t, cfg)); n != 2 {
+	if n := countEvents(t, testenv.Connect(t, cfg)); n != 2 {
 		t.Errorf("the outbox has %d events, want only those of the creates", n)
 	}
 }
 
 func TestPoolIsFull(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	cfg.MaxConns = 1
 	s := newStore(t, cfg)
 	c := companytest.Create(t, s, "Acme")
@@ -139,15 +140,15 @@ func TestPoolIsFull(t *testing.T) {
 
 func TestCallerGivesUp(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 	c := companytest.Create(t, s, "Acme")
 	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
-	conn, observer := connect(t, cfg), connect(t, cfg)
+	conn, observer := testenv.Connect(t, cfg), testenv.Connect(t, cfg)
 	unlock := lockRow(t, conn, c.ID)
 
 	waiting := func() int {
-		return queryInt(t, observer,
+		return testenv.QueryInt(t, observer,
 			"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
 	}
 	waitUntil := func(want int) {
@@ -186,14 +187,14 @@ func TestCallerGivesUp(t *testing.T) {
 // is written.
 func TestConnectionLostDuringTransaction(t *testing.T) {
 	t.Parallel()
-	cfg := newDatabase(t, migratedDB)
+	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 	c := companytest.Create(t, s, "Acme")
 	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
-	admin := connect(t, cfg)
+	admin := testenv.Connect(t, cfg)
 
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
-		n := queryInt(t, admin, `
+		n := testenv.QueryInt(t, admin, `
 			SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
 			WHERE datname = current_database() AND pid <> pg_backend_pid()`)
 		if n != 1 {
@@ -224,7 +225,7 @@ func TestConnectionLostDuringCommit(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := newDatabase(t, migratedDB)
+			cfg := server.NewDatabase(t)
 			healthy := newStore(t, cfg)
 			poolConfig := healthy.pool.Config()
 			poolConfig.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -240,7 +241,7 @@ func TestConnectionLostDuringCommit(t *testing.T) {
 
 			c := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
 			expectUnavailable(t, "Create", broken.Create(t.Context(), c, companytest.Event(c, company.Created)))
-			if n := countEvents(t, connect(t, cfg)); n != tt.wantEvents {
+			if n := countEvents(t, testenv.Connect(t, cfg)); n != tt.wantEvents {
 				t.Errorf("the outbox has %d events, want %d", n, tt.wantEvents)
 			}
 			if _, err := healthy.Get(t.Context(), c.ID); (err == nil) != tt.committed {
