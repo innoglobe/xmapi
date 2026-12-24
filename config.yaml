@@ -27,9 +27,15 @@ database: # PostgreSQL; the password comes only from XMAPI_DATABASE__PASSWORD
   statement_timeout: 3s
   idle_in_transaction_timeout: 10s # after this, the server ends a transaction that does nothing
 
+relay: # sends the events from the outbox table to Kafka
+  batch_size: 100
+  poll_interval: 500ms # how often to look for new events when there are none
+  retention: 168h # sent events are deleted after this time
+
 shutdown:
   drain_delay: 5s # /readyz fails for this long before the API stops accepting requests
   http_timeout: 10s # time for in-flight requests to finish
+  relay_timeout: 5s # time for the relay to finish the events it is sending
   telemetry_timeout: 2s # time to send the last spans
 
 log:

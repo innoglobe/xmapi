@@ -42,8 +42,12 @@ func TestLoadDefaultFile(t *testing.T) {
 			StatementTimeout:         3 * time.Second,
 			IdleInTransactionTimeout: 10 * time.Second,
 		},
-		Shutdown: Shutdown{DrainDelay: 5 * time.Second, HTTPTimeout: 10 * time.Second, TelemetryTimeout: 2 * time.Second},
-		Log:      Log{Level: slog.LevelInfo},
+		Relay: Relay{BatchSize: 100, PollInterval: 500 * time.Millisecond, Retention: 7 * 24 * time.Hour},
+		Shutdown: Shutdown{
+			DrainDelay: 5 * time.Second, HTTPTimeout: 10 * time.Second,
+			RelayTimeout: 5 * time.Second, TelemetryTimeout: 2 * time.Second,
+		},
+		Log: Log{Level: slog.LevelInfo},
 		Telemetry: Telemetry{
 			Environment:  "local",
 			OTLPEndpoint: "localhost:4317",
@@ -63,6 +67,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 		"XMAPI_HTTP__MAX_HEADER_BYTES=1024",
 		"XMAPI_DATABASE__PASSWORD=12345",
 		"XMAPI_DATABASE__MAX_CONNS=5",
+		"XMAPI_RELAY__BATCH_SIZE=10",
 		"XMAPI_SHUTDOWN__DRAIN_DELAY=0s",
 		"XMAPI_LOG__LEVEL=debug",
 		"XMAPI_TELEMETRY__OTLP_ENDPOINT=",
@@ -81,6 +86,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	want.HTTP.MaxHeaderBytes = 1024
 	want.Database.Password = "12345"
 	want.Database.MaxConns = 5
+	want.Relay.BatchSize = 10
 	want.Shutdown.DrainDelay = 0
 	want.Log.Level = slog.LevelDebug
 	want.Telemetry.OTLPEndpoint = ""
@@ -111,6 +117,7 @@ func TestLoadRejects(t *testing.T) {
 		{"sslmode that may skip TLS", []string{"XMAPI_DATABASE__SSLMODE=prefer"}, []string{"database.sslmode"}},
 		{"no connections", []string{"XMAPI_DATABASE__MAX_CONNS=0"}, []string{"database.max_conns"}},
 		{"too short for the server", []string{"XMAPI_DATABASE__LOCK_TIMEOUT=500us"}, []string{"database.lock_timeout"}},
+		{"empty batches", []string{"XMAPI_RELAY__BATCH_SIZE=0"}, []string{"relay.batch_size"}},
 		{"negative drain delay", []string{"XMAPI_SHUTDOWN__DRAIN_DELAY=-1s"}, []string{"shutdown.drain_delay"}},
 		{"ratio above 1", []string{"XMAPI_TELEMETRY__SAMPLE_RATIO=1.5"}, []string{"telemetry.sample_ratio"}},
 		{"ratio NaN", []string{"XMAPI_TELEMETRY__SAMPLE_RATIO=NaN"}, []string{"telemetry.sample_ratio"}},

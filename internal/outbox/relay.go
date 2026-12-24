@@ -1,0 +1,256 @@
+// Package outbox publishes the events that wait in the outbox. It has the rules
+// for order, retries and leadership; the database and the message broker are
+// behind two interfaces.
+package outbox
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"time"
+
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/innoglobe/xmapi/internal/config"
+)
+
+const (
+	leadInterval    = 5 * time.Second  // how often a standby tries to become the leader
+	backlogInterval = 10 * time.Second // how often the leader measures the backlog
+	cleanupInterval = time.Minute      // how often the leader deletes old events
+	minBackoff      = 100 * time.Millisecond
+	maxBackoff      = 30 * time.Second
+)
+
+// Message is an event that waits in the outbox.
+type Message struct {
+	ID          int64 // grows with every message of the same key
+	Topic       string
+	Key         string // messages with the same key must stay in order
+	Payload     []byte
+	TraceParent string // the trace of the request that made the change, or empty
+	TraceState  string
+}
+
+// Session is a connection to the outbox. After an error it is closed and
+// replaced by a new one.
+type Session interface {
+	// TryLead reports whether this session is the leader now. Only one session
+	// can be, until it is closed or its connection is lost.
+	TryLead(ctx context.Context) (bool, error)
+
+	// Pending returns the oldest messages that are not marked as published.
+	Pending(ctx context.Context, limit int) ([]Message, error)
+
+	// MarkPublished must fail if this session is not the leader any more.
+	MarkPublished(ctx context.Context, ids []int64) error
+
+	// DeletePublished deletes some of the messages that were published longer
+	// ago than retention. It reports whether there may be more.
+	DeletePublished(ctx context.Context, retention time.Duration) (more bool, err error)
+
+	// Backlog returns how many messages wait, and for how long the oldest one.
+	Backlog(ctx context.Context) (Backlog, error)
+
+	Close()
+}
+
+// Publisher sends messages to the broker.
+type Publisher interface {
+	// Publish sends the messages in order and waits for the broker to confirm
+	// them. The error at position i belongs to the message at position i.
+	Publish(ctx context.Context, msgs []Message) []error
+}
+
+// Relay moves messages from the outbox to the broker. Several may run at the
+// same time: one is the leader and the others wait to replace it.
+type Relay struct {
+	cfg         config.Relay
+	stopTimeout time.Duration
+	connect     func(context.Context) (Session, error)
+	publisher   Publisher
+	logger      *slog.Logger
+	metrics     *metrics
+}
+
+// NewRelay returns a relay that opens its sessions with connect. When it is
+// stopped, it has stopTimeout to finish the messages it is sending.
+func NewRelay(
+	cfg config.Relay, stopTimeout time.Duration, connect func(context.Context) (Session, error), publisher Publisher,
+	mp metric.MeterProvider, logger *slog.Logger,
+) (*Relay, error) {
+	m, err := newMetrics(mp)
+	if err != nil {
+		return nil, fmt.Errorf("creating relay metrics: %w", err)
+	}
+	return &Relay{
+		cfg: cfg, stopTimeout: stopTimeout, connect: connect, publisher: publisher, logger: logger, metrics: m,
+	}, nil
+}
+
+// Run publishes messages until ctx ends. If the database or the broker fails it
+// tries again, for as long as it takes.
+func (r *Relay) Run(ctx context.Context) {
+	// The end of ctx must not interrupt a batch, or messages that were sent
+	// would not be marked. The batch gets more time, but not without a limit.
+	work, abort := context.WithCancel(context.WithoutCancel(ctx))
+	defer abort()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(r.stopTimeout, abort) })()
+
+	var retry backoff
+	for ctx.Err() == nil {
+		err := r.runSession(ctx, work, &retry)
+		if err == nil || ctx.Err() != nil {
+			continue
+		}
+		wait := retry.next()
+		r.logger.WarnContext(ctx, "relay cannot use the database",
+			slog.Any("error", err), slog.Duration("retry_in", wait))
+		sleep(ctx, wait)
+	}
+}
+
+// runSession works with one connection until ctx ends or the connection fails.
+func (r *Relay) runSession(ctx, work context.Context, retry *backoff) error {
+	s, err := r.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	for {
+		leader, err := s.TryLead(ctx)
+		if err != nil {
+			return err
+		}
+		retry.reset()
+		if leader {
+			break
+		}
+		if !sleep(ctx, leadInterval) {
+			return nil
+		}
+	}
+
+	r.logger.InfoContext(ctx, "relay is the leader")
+	r.metrics.startLeading()
+	defer r.metrics.stopLeading()
+	return r.lead(ctx, work, s)
+}
+
+// lead publishes messages, batch by batch. It returns an error only if the
+// database failed; if the broker fails, the relay stays the leader and waits.
+func (r *Relay) lead(ctx, work context.Context, s Session) error {
+	var retry backoff
+	backlog, cleanup := every{interval: backlogInterval}, every{interval: cleanupInterval}
+	for ctx.Err() == nil {
+		if backlog.due() {
+			b, err := s.Backlog(work)
+			if err != nil {
+				return err
+			}
+			r.metrics.setBacklog(b)
+		}
+		if cleanup.due() {
+			more, err := s.DeletePublished(work, r.cfg.Retention)
+			if err != nil {
+				return err
+			}
+			if more {
+				cleanup.reset()
+			}
+		}
+
+		msgs, err := s.Pending(work, r.cfg.BatchSize)
+		if err != nil {
+			return err
+		}
+		if len(msgs) == 0 {
+			sleep(ctx, r.cfg.PollInterval)
+			continue
+		}
+		errs := r.publisher.Publish(work, msgs)
+		ids, failed, cause := split(msgs, errs)
+		if len(ids) > 0 {
+			if err := s.MarkPublished(work, ids); err != nil {
+				return err
+			}
+		}
+		if failed == 0 {
+			retry.reset()
+			continue
+		}
+		wait := retry.next()
+		r.metrics.publishErrors.Add(ctx, int64(failed))
+		r.logger.WarnContext(ctx, "events could not be published",
+			slog.Int("failed", failed), slog.Any("error", cause), slog.Duration("retry_in", wait))
+		sleep(ctx, wait)
+	}
+	return nil
+}
+
+// split returns the messages that may be marked as published, the number of
+// those that failed, and the first error. A message that follows a failed one
+// with the same key is not marked, even if it was sent: the failed one will be
+// sent again, and what follows it must then follow it again.
+func split(msgs []Message, errs []error) (published []int64, failed int, cause error) {
+	published = make([]int64, 0, len(msgs))
+	broken := make(map[string]bool)
+	for i, m := range msgs {
+		switch {
+		case errs[i] != nil:
+			broken[m.Key] = true
+			failed++
+			if cause == nil {
+				cause = errs[i]
+			}
+		case !broken[m.Key]:
+			published = append(published, m.ID)
+		}
+	}
+	return published, failed, cause
+}
+
+// backoff makes each wait about twice as long as the one before.
+type backoff struct{ failures int }
+
+func (b *backoff) reset() { b.failures = 0 }
+
+// next returns a random time in the upper half of the current limit, so that
+// several relays do not all try again at the same moment.
+func (b *backoff) next() time.Duration {
+	limit := maxBackoff
+	if d := minBackoff << b.failures; d < maxBackoff {
+		limit = d
+		b.failures++
+	}
+	return limit/2 + rand.N(limit/2) //nolint:gosec // nothing secret depends on it
+}
+
+// every tells when something that happens regularly is due.
+type every struct {
+	interval time.Duration
+	last     time.Time
+}
+
+func (e *every) reset() { e.last = time.Time{} }
+
+func (e *every) due() bool {
+	if !e.last.IsZero() && time.Since(e.last) < e.interval {
+		return false
+	}
+	e.last = time.Now()
+	return true
+}
+
+// sleep waits and reports whether it was not interrupted by the end of ctx.
+func sleep(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}

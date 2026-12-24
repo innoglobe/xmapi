@@ -27,6 +27,7 @@ type Config struct {
 	HTTP      HTTP      `koanf:"http"`
 	Admin     Admin     `koanf:"admin"`
 	Database  Database  `koanf:"database"`
+	Relay     Relay     `koanf:"relay"`
 	Shutdown  Shutdown  `koanf:"shutdown"`
 	Log       Log       `koanf:"log"`
 	Telemetry Telemetry `koanf:"telemetry"`
@@ -64,10 +65,18 @@ type Database struct {
 	IdleInTransactionTimeout time.Duration `koanf:"idle_in_transaction_timeout"`
 }
 
+// Relay configures how events get from the outbox to Kafka.
+type Relay struct {
+	BatchSize    int           `koanf:"batch_size"`
+	PollInterval time.Duration `koanf:"poll_interval"`
+	Retention    time.Duration `koanf:"retention"`
+}
+
 // Shutdown bounds each step of a graceful shutdown.
 type Shutdown struct {
 	DrainDelay       time.Duration `koanf:"drain_delay"`
 	HTTPTimeout      time.Duration `koanf:"http_timeout"`
+	RelayTimeout     time.Duration `koanf:"relay_timeout"`
 	TelemetryTimeout time.Duration `koanf:"telemetry_timeout"`
 }
 
@@ -139,8 +148,12 @@ func (c Config) validate() error {
 		checkPositive("http.max_header_bytes", c.HTTP.MaxHeaderBytes),
 		checkAddr("admin.addr", c.Admin.Addr),
 		c.Database.validate(),
+		checkPositive("relay.batch_size", c.Relay.BatchSize),
+		checkPositive("relay.poll_interval", c.Relay.PollInterval),
+		checkPositive("relay.retention", c.Relay.Retention),
 		check(c.Shutdown.DrainDelay >= 0, "shutdown.drain_delay", "must not be negative"),
 		checkPositive("shutdown.http_timeout", c.Shutdown.HTTPTimeout),
+		checkPositive("shutdown.relay_timeout", c.Shutdown.RelayTimeout),
 		checkPositive("shutdown.telemetry_timeout", c.Shutdown.TelemetryTimeout),
 		checkNotEmpty("telemetry.environment", c.Telemetry.Environment),
 		c.Telemetry.checkEndpoint(),
