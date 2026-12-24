@@ -1,0 +1,96 @@
+package httpapi
+
+import (
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	"github.com/innoglobe/xmapi/internal/config"
+	"github.com/innoglobe/xmapi/internal/telemetry"
+)
+
+// newOptions returns handler options that record spans in memory, and the
+// telemetry that collects the metrics.
+func newOptions(t *testing.T) (Options, *tracetest.SpanRecorder, *telemetry.Telemetry) {
+	t.Helper()
+	tel, err := telemetry.New(t.Context(), config.Telemetry{Environment: "test"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spans := tracetest.NewSpanRecorder()
+	return Options{
+		TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
+		MeterProvider:  tel.MeterProvider(),
+		Propagator:     tel.Propagator(),
+	}, spans, tel
+}
+
+func get(t *testing.T, h http.Handler, path string, header http.Header) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	maps.Copy(req.Header, header)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestInstrumentRecordsRoute(t *testing.T) {
+	t.Parallel()
+	opts, spans, tel := newOptions(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /things/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+
+	get(t, instrument(mux, opts), "/things/42", http.Header{
+		"Traceparent": {"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"},
+	})
+
+	ended := spans.Ended()
+	if len(ended) != 1 {
+		t.Fatalf("got %d spans, want 1", len(ended))
+	}
+	span := ended[0]
+	if want := "GET /things/{id}"; span.Name() != want {
+		t.Errorf("span name = %q, want %q", span.Name(), want)
+	}
+	attrs := attribute.NewSet(span.Attributes()...)
+	if route, _ := attrs.Value("http.route"); route.AsString() != "/things/{id}" {
+		t.Errorf("http.route = %q, want /things/{id}", route.AsString())
+	}
+	if got := span.SpanContext().TraceID().String(); got != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Errorf("trace ID = %s, want the caller's", got)
+	}
+	if got := span.Parent().SpanID().String(); got != "00f067aa0ba902b7" {
+		t.Errorf("parent span ID = %s, want the caller's", got)
+	}
+
+	metrics := get(t, tel.MetricsHandler(nil), "/metrics", nil).Body.String()
+	var found bool
+	for line := range strings.Lines(metrics) {
+		if strings.HasPrefix(line, "http_server_request_duration_seconds_count{") {
+			found = strings.Contains(line, `http_route="/things/{id}"`) &&
+				strings.Contains(line, `http_response_status_code="418"`) &&
+				strings.HasSuffix(line, " 1\n")
+		}
+	}
+	if !found {
+		t.Error("metrics have no request duration with the route and status")
+	}
+}
+
+func TestHandlerUnknownPath(t *testing.T) {
+	t.Parallel()
+	opts, spans, _ := newOptions(t)
+	if got := get(t, NewHandler(opts), "/nope", nil).Code; got != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", got)
+	}
+	// The path must not end up in the span name: it would be unbounded.
+	if ended := spans.Ended(); len(ended) != 1 || ended[0].Name() != "GET" {
+		t.Errorf("spans = %v, want one named GET", ended)
+	}
+}
