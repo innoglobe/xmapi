@@ -34,6 +34,18 @@ func TestNewName(t *testing.T) {
 		{name: "inner tab", in: "Ac\tme", wantErr: "control characters"},
 		{name: "C1 control", in: "Ac\u0081me", wantErr: "control characters"},
 		{name: "invalid UTF-8", in: "Ac\xffme", wantErr: "valid UTF-8"},
+		{name: "zero-width space", in: "Ac\u200bme", wantErr: "invisible characters"},
+		{name: "only a zero-width space", in: "\u200b", wantErr: "invisible characters"},
+		{name: "zero-width joiner", in: "Ac\u200dme", wantErr: "invisible characters"},
+		{name: "byte order mark", in: "\ufeffAcme", wantErr: "invisible characters"},
+		{name: "soft hyphen", in: "Ac\u00adme", wantErr: "invisible characters"},
+		{name: "right-to-left override", in: "Ac\u202eme", wantErr: "invisible characters"},
+		{name: "line separator", in: "Ac\u2028me", wantErr: "invisible characters"},
+		{name: "paragraph separator", in: "Ac\u2029me", wantErr: "invisible characters"},
+		{name: "Hangul filler", in: "Ac\u3164me", wantErr: "invisible characters"},
+		{name: "variation selector", in: "Acme\ufe0f", wantErr: "invisible characters"},
+		// "Too long" would confuse someone who sees only 15 characters.
+		{name: "15 visible characters and one invisible", in: strings.Repeat("a", 15) + "\u200b", wantErr: "invisible characters"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

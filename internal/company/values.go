@@ -19,7 +19,7 @@ const (
 )
 
 // Name is a valid company name: trimmed, in Unicode form NFC, 1 to 15
-// characters long and without control characters.
+// characters long and without control or invisible characters.
 type Name struct {
 	value string
 	key   string
@@ -27,7 +27,13 @@ type Name struct {
 
 // NewName normalises and validates a company name.
 func NewName(s string) (Name, error) {
-	value, err := normalise(strings.TrimSpace(s), maxNameLen, "")
+	s = strings.TrimSpace(s)
+	// Checked before the length: "too long" would confuse someone who cannot
+	// see the extra character.
+	if strings.ContainsFunc(s, isInvisible) {
+		return Name{}, errors.New("must not contain invisible characters")
+	}
+	value, err := normalise(s, maxNameLen, "")
 	if err != nil {
 		return Name{}, err
 	}
@@ -99,6 +105,13 @@ func NewEmployeeCount(n int64) (EmployeeCount, error) {
 
 // Int64 returns the number of employees.
 func (e EmployeeCount) Int64() int64 { return int64(e.value) }
+
+// isInvisible reports whether r normally shows nothing on screen, such as a
+// zero-width space. Two names that differ only in such characters look the same.
+func isInvisible(r rune) bool {
+	return unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp,
+		unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
 
 // normalise returns s in form NFC. It rejects text that is too long, is not
 // valid UTF-8, or has control characters other than those in allowedControls.

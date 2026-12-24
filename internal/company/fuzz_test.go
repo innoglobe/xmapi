@@ -11,7 +11,7 @@ import (
 
 func FuzzNewName(f *testing.F) {
 	for _, seed := range []string{
-		"Acme", "  Acme\n", "", "Straße", "ΟΔΟΣ", "Cafe\u0301", "\u01f0", "\u00a0", "Ac\x00me", "\xff",
+		"Acme", "  Acme\n", "", "Straße", "ΟΔΟΣ", "Cafe\u0301", "\u01f0", "\u00a0", "Ac\x00me", "\xff", "Ac\u200bme",
 		strings.Repeat("🏢", 15), strings.Repeat("e\u0301", 16), "a" + strings.Repeat("\u0301", 40),
 	} {
 		f.Add(seed)
@@ -27,6 +27,9 @@ func FuzzNewName(f *testing.F) {
 		checkText(t, n.String(), 15, "")
 		if n.String() == "" || strings.TrimSpace(n.String()) != n.String() {
 			t.Errorf("name %+q is empty or not trimmed", n)
+		}
+		if strings.ContainsFunc(n.String(), isInvisible) {
+			t.Errorf("name %+q contains an invisible character", n)
 		}
 		if key := n.Key(); key == "" || !utf8.ValidString(key) || !norm.NFC.IsNormalString(key) {
 			t.Errorf("key %+q of %+q is empty, invalid or not normalised", key, n)
