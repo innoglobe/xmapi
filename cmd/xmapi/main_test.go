@@ -2,28 +2,41 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-func TestRunCommands(t *testing.T) {
+const configFlag = "--config=../../config.yaml"
+
+func TestRun(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name       string
 		args       []string
+		environ    []string
 		wantCode   int
 		wantStdout string
 		wantStderr string
 	}{
-		{name: "no command", args: nil, wantCode: 2, wantStderr: "Usage: xmapi"},
+		{name: "no command", wantCode: 2, wantStderr: "Usage: xmapi"},
 		{name: "unknown command", args: []string{"nope"}, wantCode: 2, wantStderr: `unknown command "nope"`},
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "Usage: xmapi"},
+		{name: "unknown flag", args: []string{"serve", "--nope"}, wantCode: 2, wantStderr: "nope"},
+		{name: "extra argument", args: []string{"serve", "now"}, wantCode: 2, wantStderr: `unexpected argument "now"`},
+		{name: "missing config", args: []string{"serve", "--config=none.yaml"}, wantCode: 1, wantStderr: "none.yaml"},
+		{
+			name: "invalid config", args: []string{"serve", configFlag},
+			environ: []string{"XMAPI_HTTP__ADDR=nope"}, wantCode: 1, wantStderr: "http.addr",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
-			if got := run(tt.args, &stdout, &stderr); got != tt.wantCode {
+			if got := run(t.Context(), tt.args, tt.environ, &stdout, &stderr); got != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", got, tt.wantCode)
 			}
 			if !strings.Contains(stdout.String(), tt.wantStdout) {
@@ -33,5 +46,37 @@ func TestRunCommands(t *testing.T) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantStderr)
 			}
 		})
+	}
+}
+
+func TestHealthcheck(t *testing.T) {
+	t.Parallel()
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			t.Errorf("path = %q, want /healthz", r.URL.Path)
+		}
+		w.WriteHeader(status)
+	}))
+	addr := srv.Listener.Addr().String()
+	check := func(ctx context.Context, addr string) int {
+		var out bytes.Buffer
+		return run(ctx, []string{"healthcheck", configFlag}, []string{"XMAPI_ADMIN__ADDR=" + addr}, &out, &out)
+	}
+
+	if got := check(t.Context(), addr); got != 0 {
+		t.Errorf("healthy: exit code = %d, want 0", got)
+	}
+	_, port, _ := strings.Cut(addr, ":")
+	if got := check(t.Context(), ":"+port); got != 0 {
+		t.Errorf("address without host: exit code = %d, want 0", got)
+	}
+	status = http.StatusInternalServerError
+	if got := check(t.Context(), addr); got != 1 {
+		t.Errorf("unhealthy: exit code = %d, want 1", got)
+	}
+	srv.Close()
+	if got := check(t.Context(), addr); got != 1 {
+		t.Errorf("not running: exit code = %d, want 1", got)
 	}
 }

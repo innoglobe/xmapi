@@ -1,6 +1,8 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
 GOLANGCI_VERSION := v2.16.0
 GOLANGCI := bin/golangci-lint-$(GOLANGCI_VERSION)
 
@@ -10,7 +12,11 @@ help: ## Show this help
 
 .PHONY: build
 build: ## Build the binary into ./bin
-	CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o bin/xmapi ./cmd/xmapi
+	CGO_ENABLED=0 go build -trimpath -ldflags '-s -w -X main.version=$(VERSION)' -o bin/xmapi ./cmd/xmapi
+
+.PHONY: run
+run: ## Run the API with ./config.yaml
+	go run ./cmd/xmapi serve
 
 .PHONY: fmt
 fmt: $(GOLANGCI) ## Format the code
