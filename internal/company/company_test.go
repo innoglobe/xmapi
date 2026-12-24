@@ -77,7 +77,7 @@ func TestNewCompanyPresence(t *testing.T) {
 		{"registered absent", func(c *CreateCommand) { c.Registered = Optional[bool]{} }, []string{"registered is required"}},
 		{"registered null", func(c *CreateCommand) { c.Registered = null[bool]() }, []string{"registered must not be null"}},
 		{"everything absent", func(c *CreateCommand) { *c = CreateCommand{} }, []string{
-			"name is required", "employees is required", "registered is required", "type is required",
+			"name is required", "amountOfEmployees is required", "registered is required", "type is required",
 		}},
 		{
 			"every field invalid",
@@ -90,7 +90,7 @@ func TestNewCompanyPresence(t *testing.T) {
 			[]string{
 				"name must not be empty",
 				"description must not contain control characters",
-				"employees must be between 0 and 2147483647",
+				"amountOfEmployees must be between 0 and 2147483647",
 				"registered must not be null",
 				"type must be one of: Corporations, NonProfit, Cooperative, Sole Proprietorship",
 			},
@@ -197,7 +197,7 @@ func TestApplyInvalid(t *testing.T) {
 	})
 	want := []string{
 		"name must not be null",
-		"employees must not be null",
+		"amountOfEmployees must not be null",
 		"type must be one of: Corporations, NonProfit, Cooperative, Sole Proprietorship",
 	}
 	if got := invalidFields(t, err); !slices.Equal(got, want) {

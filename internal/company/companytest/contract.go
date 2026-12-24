@@ -46,14 +46,14 @@ func TestStore(t *testing.T, newStore func(t *testing.T) company.Store) {
 
 func testCreateAndGet(t *testing.T, s company.Store) {
 	t.Helper()
-	c := create(t, s, "Acme")
-	expect(t, s, c)
+	c := Create(t, s, "Acme")
+	Expect(t, s, c)
 
-	bare := build(t, uuid.NewV7(), "Bare", "", 0, 1)
-	if err := s.Create(t.Context(), bare, event(bare, company.Created)); err != nil {
+	bare := Build(t, uuid.NewV7(), "Bare", "", 0, 1)
+	if err := s.Create(t.Context(), bare, Event(bare, company.Created)); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, s, bare)
+	Expect(t, s, bare)
 }
 
 func testGetMissing(t *testing.T, s company.Store) {
@@ -63,26 +63,26 @@ func testGetMissing(t *testing.T, s company.Store) {
 
 func testCreateNameTaken(t *testing.T, s company.Store) {
 	t.Helper()
-	first := create(t, s, "Acme")
-	second := build(t, uuid.NewV7(), "ACME", "", 1, 1)
-	if err := s.Create(t.Context(), second, event(second, company.Created)); !errors.Is(err, company.ErrNameTaken) {
+	first := Create(t, s, "Acme")
+	second := Build(t, uuid.NewV7(), "ACME", "", 1, 1)
+	if err := s.Create(t.Context(), second, Event(second, company.Created)); !errors.Is(err, company.ErrNameTaken) {
 		t.Errorf("Create = %v, want ErrNameTaken", err)
 	}
 	expectMissing(t, s, second.ID)
-	expect(t, s, first)
+	Expect(t, s, first)
 }
 
 func testUpdate(t *testing.T, s company.Store) {
 	t.Helper()
-	c := create(t, s, "Acme")
-	other := create(t, s, "Other")
-	want := build(t, c.ID, "Umbrella", "", 7, 2)
+	c := Create(t, s, "Acme")
+	other := Create(t, s, "Other")
+	want := Build(t, c.ID, "Umbrella", "", 7, 2)
 
 	got, err := s.Update(t.Context(), c.ID, func(cur company.Company) (company.Company, company.Event, bool, error) {
 		if cur != c {
 			t.Errorf("fn got\n%+v, want\n%+v", cur, c)
 		}
-		return want, event(want, company.Updated), true, nil
+		return want, Event(want, company.Updated), true, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -90,13 +90,13 @@ func testUpdate(t *testing.T, s company.Store) {
 	if got != want {
 		t.Errorf("Update =\n%+v, want\n%+v", got, want)
 	}
-	expect(t, s, want)
-	expect(t, s, other)
+	Expect(t, s, want)
+	Expect(t, s, other)
 }
 
 func testUpdateNoChange(t *testing.T, s company.Store) {
 	t.Helper()
-	c := create(t, s, "Acme")
+	c := Create(t, s, "Acme")
 	got, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
 		return company.Company{}, company.Event{}, false, nil
 	})
@@ -106,21 +106,21 @@ func testUpdateNoChange(t *testing.T, s company.Store) {
 	if got != c {
 		t.Errorf("Update =\n%+v, want the current company\n%+v", got, c)
 	}
-	expect(t, s, c)
+	Expect(t, s, c)
 }
 
 func testUpdateFails(t *testing.T, s company.Store) {
 	t.Helper()
-	c := create(t, s, "Acme")
-	next := build(t, c.ID, "Umbrella", "", 7, 2)
+	c := Create(t, s, "Acme")
+	next := Build(t, c.ID, "Umbrella", "", 7, 2)
 	errFn := errors.New("no")
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
-		return next, event(next, company.Updated), true, errFn
+		return next, Event(next, company.Updated), true, errFn
 	})
 	if !errors.Is(err, errFn) {
 		t.Errorf("Update = %v, want the error of fn", err)
 	}
-	expect(t, s, c)
+	Expect(t, s, c)
 }
 
 func testUpdateMissing(t *testing.T, s company.Store) {
@@ -136,56 +136,56 @@ func testUpdateMissing(t *testing.T, s company.Store) {
 
 func testUpdateNameTaken(t *testing.T, s company.Store) {
 	t.Helper()
-	create(t, s, "Acme")
-	c := create(t, s, "Umbrella")
-	next := build(t, c.ID, "acme", "", 1, 2)
+	Create(t, s, "Acme")
+	c := Create(t, s, "Umbrella")
+	next := Build(t, c.ID, "acme", "", 1, 2)
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
-		return next, event(next, company.Updated), true, nil
+		return next, Event(next, company.Updated), true, nil
 	})
 	if !errors.Is(err, company.ErrNameTaken) {
 		t.Errorf("Update = %v, want ErrNameTaken", err)
 	}
-	expect(t, s, c)
+	Expect(t, s, c)
 }
 
 func testUpdateNameCase(t *testing.T, s company.Store) {
 	t.Helper()
-	c := create(t, s, "Acme")
-	next := build(t, c.ID, "ACME", "", 1, 2)
+	c := Create(t, s, "Acme")
+	next := Build(t, c.ID, "ACME", "", 1, 2)
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
-		return next, event(next, company.Updated), true, nil
+		return next, Event(next, company.Updated), true, nil
 	})
 	if err != nil {
 		t.Errorf("a company must not conflict with its own name: %v", err)
 	}
-	expect(t, s, next)
+	Expect(t, s, next)
 }
 
 func testDelete(t *testing.T, s company.Store) {
 	t.Helper()
-	c := create(t, s, "Acme")
+	c := Create(t, s, "Acme")
 	err := s.Delete(t.Context(), c.ID, func(cur company.Company) (company.Event, error) {
 		if cur != c {
 			t.Errorf("fn got\n%+v, want\n%+v", cur, c)
 		}
-		return event(cur, company.Deleted), nil
+		return Event(cur, company.Deleted), nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	expectMissing(t, s, c.ID)
-	create(t, s, "Acme") // the name is free again
+	Create(t, s, "Acme") // the name is free again
 }
 
 func testDeleteFails(t *testing.T, s company.Store) {
 	t.Helper()
-	c := create(t, s, "Acme")
+	c := Create(t, s, "Acme")
 	errFn := errors.New("no")
 	err := s.Delete(t.Context(), c.ID, func(company.Company) (company.Event, error) { return company.Event{}, errFn })
 	if !errors.Is(err, errFn) {
 		t.Errorf("Delete = %v, want the error of fn", err)
 	}
-	expect(t, s, c)
+	Expect(t, s, c)
 }
 
 func testDeleteMissing(t *testing.T, s company.Store) {
@@ -203,13 +203,13 @@ func testDeleteMissing(t *testing.T, s company.Store) {
 func testConcurrentUpdates(t *testing.T, s company.Store) {
 	t.Helper()
 	const updates = 50
-	c := create(t, s, "Acme")
+	c := Create(t, s, "Acme")
 	var wg sync.WaitGroup
 	for range updates {
 		wg.Go(func() {
 			_, err := s.Update(t.Context(), c.ID, func(cur company.Company) (company.Company, company.Event, bool, error) {
-				next := build(t, cur.ID, "Acme", "", cur.Employees.Int64()+1, cur.Version+1)
-				return next, event(next, company.Updated), true, nil
+				next := Build(t, cur.ID, "Acme", "", cur.Employees.Int64()+1, cur.Version+1)
+				return next, Event(next, company.Updated), true, nil
 			})
 			if err != nil {
 				t.Errorf("Update = %v", err)
@@ -217,7 +217,7 @@ func testConcurrentUpdates(t *testing.T, s company.Store) {
 		})
 	}
 	wg.Wait()
-	expect(t, s, build(t, c.ID, "Acme", "", c.Employees.Int64()+updates, c.Version+updates))
+	Expect(t, s, Build(t, c.ID, "Acme", "", c.Employees.Int64()+updates, c.Version+updates))
 }
 
 func testConcurrentCreates(t *testing.T, s company.Store) {
@@ -227,8 +227,8 @@ func testConcurrentCreates(t *testing.T, s company.Store) {
 	var wg sync.WaitGroup
 	for range creates {
 		wg.Go(func() {
-			c := build(t, uuid.NewV7(), "Acme", "", 1, 1)
-			errs <- s.Create(t.Context(), c, event(c, company.Created))
+			c := Build(t, uuid.NewV7(), "Acme", "", 1, 1)
+			errs <- s.Create(t.Context(), c, Event(c, company.Created))
 		})
 	}
 	wg.Wait()
@@ -248,34 +248,34 @@ func testConcurrentCreates(t *testing.T, s company.Store) {
 
 func testCancelled(t *testing.T, s company.Store) {
 	t.Helper()
-	c := create(t, s, "Acme")
+	c := Create(t, s, "Acme")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	other := build(t, uuid.NewV7(), "Other", "", 1, 1)
+	other := Build(t, uuid.NewV7(), "Other", "", 1, 1)
 	_, getErr := s.Get(ctx, c.ID)
 	_, updateErr := s.Update(ctx, c.ID, func(cur company.Company) (company.Company, company.Event, bool, error) {
-		return cur, event(cur, company.Updated), true, nil
+		return cur, Event(cur, company.Updated), true, nil
 	})
 	for name, err := range map[string]error{
 		"Get":    getErr,
-		"Create": s.Create(ctx, other, event(other, company.Created)),
+		"Create": s.Create(ctx, other, Event(other, company.Created)),
 		"Update": updateErr,
 		"Delete": s.Delete(ctx, c.ID, func(cur company.Company) (company.Event, error) {
-			return event(cur, company.Deleted), nil
+			return Event(cur, company.Deleted), nil
 		}),
 	} {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("%s = %v, want context.Canceled", name, err)
 		}
 	}
-	expect(t, s, c)
+	Expect(t, s, c)
 	expectMissing(t, s, other.ID)
 }
 
-// build returns a valid company with fixed timestamps, so that two companies
+// Build returns a valid company with fixed timestamps, so that two companies
 // built from the same values are equal.
-func build(t *testing.T, id uuid.UUID, name, description string, employees, version int64) company.Company {
+func Build(t *testing.T, id uuid.UUID, name, description string, employees, version int64) company.Company {
 	t.Helper()
 	createdAt := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
 	c, err := company.Rehydrate(id, name, description, employees, true, "Corporations",
@@ -286,23 +286,26 @@ func build(t *testing.T, id uuid.UUID, name, description string, employees, vers
 	return c
 }
 
-func create(t *testing.T, s company.Store, name string) company.Company {
+// Create stores a new company with the given name and returns it.
+func Create(t *testing.T, s company.Store, name string) company.Company {
 	t.Helper()
-	c := build(t, uuid.NewV7(), name, "Widgets", 1, 1)
-	if err := s.Create(t.Context(), c, event(c, company.Created)); err != nil {
+	c := Build(t, uuid.NewV7(), name, "Widgets", 1, 1)
+	if err := s.Create(t.Context(), c, Event(c, company.Created)); err != nil {
 		t.Fatalf("creating %q: %v", name, err)
 	}
 	return c
 }
 
-func event(c company.Company, typ company.EventType) company.Event {
+// Event returns an event with a new ID about the company.
+func Event(c company.Company, typ company.EventType) company.Event {
 	return company.Event{
 		ID: uuid.NewV7(), Type: typ, CompanyID: c.ID, Version: c.Version,
 		Snapshot: c, Actor: "tester", OccurredAt: c.UpdatedAt,
 	}
 }
 
-func expect(t *testing.T, s company.Store, want company.Company) {
+// Expect checks that the store returns exactly this company.
+func Expect(t *testing.T, s company.Store, want company.Company) {
 	t.Helper()
 	got, err := s.Get(t.Context(), want.ID)
 	if err != nil {

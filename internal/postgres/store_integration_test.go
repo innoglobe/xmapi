@@ -50,42 +50,9 @@ func TestPoolSettings(t *testing.T) {
 // updateFunc is the function that company.Store.Update runs under the lock.
 type updateFunc = func(company.Company) (company.Company, company.Event, bool, error)
 
-func build(t *testing.T, id uuid.UUID, name string, version int64) company.Company {
-	t.Helper()
-	at := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
-	c, err := company.Rehydrate(id, name, "Widgets", 42, true, "NonProfit", version, at, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
-}
-
-func event(typ company.EventType, c company.Company) company.Event {
-	return company.Event{
-		ID: uuid.NewV7(), Type: typ, CompanyID: c.ID, Version: c.Version,
-		Snapshot: c, Actor: "tester", OccurredAt: c.UpdatedAt,
-	}
-}
-
-func create(t *testing.T, s *Store, name string) company.Company {
-	t.Helper()
-	c := build(t, uuid.NewV7(), name, 1)
-	if err := s.Create(t.Context(), c, event(company.Created, c)); err != nil {
-		t.Fatal(err)
-	}
-	return c
-}
-
 // changeTo returns a function for Store.Update that replaces the company.
 func changeTo(next company.Company, ev company.Event) updateFunc {
 	return func(company.Company) (company.Company, company.Event, bool, error) { return next, ev, true, nil }
-}
-
-func expectStored(t *testing.T, s *Store, want company.Company) {
-	t.Helper()
-	if got, err := s.Get(t.Context(), want.ID); err != nil || got != want {
-		t.Errorf("stored company = %+v, %v; want\n%+v", got, err, want)
-	}
 }
 
 func countEvents(t *testing.T, conn *pgx.Conn) int {
@@ -102,9 +69,9 @@ func TestOutboxRows(t *testing.T) {
 	traced := propagation.TraceContext{}.Extract(t.Context(),
 		propagation.MapCarrier{"traceparent": traceparent, "tracestate": tracestate})
 
-	first := build(t, uuid.NewV7(), "Acme", 1)
-	second := build(t, first.ID, "Umbrella", 2)
-	created, updated, deleted := event(company.Created, first), event(company.Updated, second), event(company.Deleted, second)
+	first := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
+	second := companytest.Build(t, first.ID, "Umbrella", "Widgets", 42, 2)
+	created, updated, deleted := companytest.Event(first, company.Created), companytest.Event(second, company.Updated), companytest.Event(second, company.Deleted)
 	updated.Changed, deleted.Version = []string{company.FieldName}, 3
 	if err := s.Create(traced, first, created); err != nil {
 		t.Fatal(err)
@@ -160,16 +127,16 @@ func TestNoEventWithoutChange(t *testing.T) {
 	t.Parallel()
 	cfg := newDatabase(t, migratedDB)
 	s := newStore(t, cfg)
-	c := create(t, s, "Acme")
+	c := companytest.Create(t, s, "Acme")
 	errFn := errors.New("no")
 
-	same := build(t, uuid.NewV7(), "ACME", 1)
-	createErr := s.Create(t.Context(), same, event(company.Created, same))
+	same := companytest.Build(t, uuid.NewV7(), "ACME", "Widgets", 42, 1)
+	createErr := s.Create(t.Context(), same, companytest.Event(same, company.Created))
 	_, noopErr := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
 		return company.Company{}, company.Event{}, false, nil
 	})
 	_, updateErr := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
-		return c, event(company.Updated, c), true, errFn
+		return c, companytest.Event(c, company.Updated), true, errFn
 	})
 	deleteErr := s.Delete(t.Context(), c.ID, func(company.Company) (company.Event, error) { return company.Event{}, errFn })
 
@@ -190,15 +157,15 @@ func TestChangeAndEventAreAtomic(t *testing.T) {
 	t.Parallel()
 	cfg := newDatabase(t, migratedDB)
 	s := newStore(t, cfg)
-	c := build(t, uuid.NewV7(), "Acme", 1)
-	ev := event(company.Created, c)
+	c := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
+	ev := companytest.Event(c, company.Created)
 	if err := s.Create(t.Context(), c, ev); err != nil {
 		t.Fatal(err)
 	}
 
 	// The outbox refuses a second event with the same ID.
-	other := build(t, uuid.NewV7(), "Other", 1)
-	next := build(t, c.ID, "Umbrella", 2)
+	other := companytest.Build(t, uuid.NewV7(), "Other", "Widgets", 42, 1)
+	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
 	_, updateErr := s.Update(t.Context(), c.ID, changeTo(next, ev))
 	for name, err := range map[string]error{
 		"Create": s.Create(t.Context(), other, ev),
@@ -210,7 +177,7 @@ func TestChangeAndEventAreAtomic(t *testing.T) {
 			t.Errorf("%s = %v, want the original error", name, err)
 		}
 	}
-	expectStored(t, s, c)
+	companytest.Expect(t, s, c)
 	if _, err := s.Get(t.Context(), other.ID); !errors.Is(err, company.ErrNotFound) {
 		t.Errorf("Get of the company without an event = %v, want ErrNotFound", err)
 	}
@@ -224,7 +191,7 @@ func TestConcurrentPatchesWithIfMatch(t *testing.T) {
 	cfg := newDatabase(t, migratedDB)
 	s := newStore(t, cfg)
 	service := company.NewService(s, time.Now, uuid.NewV7)
-	c := create(t, s, "Acme")
+	c := companytest.Create(t, s, "Acme")
 
 	const patches = 10
 	errs := make(chan error, patches)
@@ -266,8 +233,8 @@ func TestQueriesAreTraced(t *testing.T) {
 	s := NewStore(pool, cfg.AcquireTimeout, propagation.TraceContext{})
 
 	ctx, request := tp.Tracer("test").Start(t.Context(), "request")
-	c := build(t, uuid.NewV7(), "Secret Name", 1)
-	if err := s.Create(ctx, c, event(company.Created, c)); err != nil {
+	c := companytest.Build(t, uuid.NewV7(), "Secret Name", "Widgets", 42, 1)
+	if err := s.Create(ctx, c, companytest.Event(c, company.Created)); err != nil {
 		t.Fatal(err)
 	}
 	request.End()

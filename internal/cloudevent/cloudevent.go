@@ -50,10 +50,6 @@ func Encode(ev company.Event) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	changed, err := jsonNames(ev.Changed)
-	if err != nil {
-		return nil, err
-	}
 	b, err := json.Marshal(envelope{
 		SpecVersion:     "1.0",
 		ID:              ev.ID,
@@ -65,7 +61,7 @@ func Encode(ev company.Event) ([]byte, error) {
 		Actor:           ev.Actor,
 		Data: data{
 			Version:       ev.Version,
-			ChangedFields: changed,
+			ChangedFields: ev.Changed,
 			Company:       newSnapshot(ev.Snapshot),
 		},
 	})
@@ -103,26 +99,4 @@ func eventType(t company.EventType) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown event type %d", t)
 	}
-}
-
-// jsonNames translates the field names of the domain to those in snapshot.
-func jsonNames(fields []string) ([]string, error) {
-	names := make([]string, 0, len(fields))
-	for _, f := range fields {
-		switch f {
-		case company.FieldName:
-			names = append(names, "name")
-		case company.FieldDescription:
-			names = append(names, "description")
-		case company.FieldEmployees:
-			names = append(names, "amountOfEmployees")
-		case company.FieldRegistered:
-			names = append(names, "registered")
-		case company.FieldType:
-			names = append(names, "type")
-		default:
-			return nil, fmt.Errorf("unknown company field %q", f)
-		}
-	}
-	return names, nil
 }

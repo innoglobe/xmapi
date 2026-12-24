@@ -88,9 +88,6 @@ func TestEncodeRejectsInvalidEvents(t *testing.T) {
 	if _, err := Encode(testEvent(t, company.EventType(0), "")); err == nil {
 		t.Error("an unknown event type was accepted")
 	}
-	if _, err := Encode(testEvent(t, company.Updated, "", "salary")); err == nil {
-		t.Error("an unknown field name was accepted")
-	}
 	ev := testEvent(t, company.Created, "")
 	ev.Actor = "\xff"
 	if _, err := Encode(ev); err == nil {

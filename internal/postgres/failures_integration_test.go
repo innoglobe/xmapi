@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/innoglobe/xmapi/internal/company"
+	"github.com/innoglobe/xmapi/internal/company/companytest"
 )
 
 // shortWait is a time limit that the tests let expire.
@@ -47,30 +48,30 @@ func TestLockedCompany(t *testing.T) {
 	cfg := newDatabase(t, migratedDB)
 	cfg.LockTimeout = shortWait
 	s := newStore(t, cfg)
-	c, other := create(t, s, "Acme"), create(t, s, "Other")
+	c, other := companytest.Create(t, s, "Acme"), companytest.Create(t, s, "Other")
 	unlock := lockRow(t, connect(t, cfg), c.ID)
 
-	next := build(t, c.ID, "Umbrella", 2)
-	_, updateErr := s.Update(t.Context(), c.ID, changeTo(next, event(company.Updated, next)))
+	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
+	_, updateErr := s.Update(t.Context(), c.ID, changeTo(next, companytest.Event(next, company.Updated)))
 	expectUnavailable(t, "Update", updateErr)
 	if updateErr != nil && !strings.Contains(updateErr.Error(), "lock timeout") {
 		t.Errorf("Update = %v, want the lock timeout to be the reason", updateErr)
 	}
 	expectUnavailable(t, "Delete", s.Delete(t.Context(), c.ID, func(cur company.Company) (company.Event, error) {
-		return event(company.Deleted, cur), nil
+		return companytest.Event(cur, company.Deleted), nil
 	}))
 	// Reads and changes of other companies do not wait for the lock.
-	expectStored(t, s, c)
-	otherNext := build(t, other.ID, "Other 2", 2)
-	if _, err := s.Update(t.Context(), other.ID, changeTo(otherNext, event(company.Updated, otherNext))); err != nil {
+	companytest.Expect(t, s, c)
+	otherNext := companytest.Build(t, other.ID, "Other 2", "Widgets", 42, 2)
+	if _, err := s.Update(t.Context(), other.ID, changeTo(otherNext, companytest.Event(otherNext, company.Updated))); err != nil {
 		t.Errorf("Update of another company = %v", err)
 	}
 
 	unlock()
-	if _, err := s.Update(t.Context(), c.ID, changeTo(next, event(company.Updated, next))); err != nil {
+	if _, err := s.Update(t.Context(), c.ID, changeTo(next, companytest.Event(next, company.Updated))); err != nil {
 		t.Errorf("Update after the lock = %v", err)
 	}
-	expectStored(t, s, next)
+	companytest.Expect(t, s, next)
 }
 
 // Each of two updates takes the name that the other one has. Neither can work,
@@ -79,13 +80,13 @@ func TestNameSwap(t *testing.T) {
 	t.Parallel()
 	cfg := newDatabase(t, migratedDB)
 	s := newStore(t, cfg)
-	a, b := create(t, s, "Name A"), create(t, s, "Name B")
+	a, b := companytest.Create(t, s, "Name A"), companytest.Create(t, s, "Name B")
 
 	var bothLocked, done sync.WaitGroup
 	bothLocked.Add(2)
 	swap := func(c company.Company, name string) {
-		next := build(t, c.ID, name, 2)
-		ev := event(company.Updated, next)
+		next := companytest.Build(t, c.ID, name, "Widgets", 42, 2)
+		ev := companytest.Event(next, company.Updated)
 		done.Go(func() {
 			_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
 				bothLocked.Done()
@@ -102,8 +103,8 @@ func TestNameSwap(t *testing.T) {
 	swap(b, "Name A")
 	done.Wait()
 
-	expectStored(t, s, a)
-	expectStored(t, s, b)
+	companytest.Expect(t, s, a)
+	companytest.Expect(t, s, b)
 	if n := countEvents(t, connect(t, cfg)); n != 2 {
 		t.Errorf("the outbox has %d events, want only those of the creates", n)
 	}
@@ -114,7 +115,7 @@ func TestPoolIsFull(t *testing.T) {
 	cfg := newDatabase(t, migratedDB)
 	cfg.MaxConns = 1
 	s := newStore(t, cfg)
-	c := create(t, s, "Acme")
+	c := companytest.Create(t, s, "Acme")
 	// Same pool, but its connection is open now: the limit is only for waiting.
 	impatient := NewStore(s.pool, shortWait, propagation.TraceContext{})
 
@@ -133,15 +134,15 @@ func TestPoolIsFull(t *testing.T) {
 	if err != nil {
 		t.Errorf("Update = %v", err)
 	}
-	expectStored(t, s, c)
+	companytest.Expect(t, s, c)
 }
 
 func TestCallerGivesUp(t *testing.T) {
 	t.Parallel()
 	cfg := newDatabase(t, migratedDB)
 	s := newStore(t, cfg)
-	c := create(t, s, "Acme")
-	next := build(t, c.ID, "Umbrella", 2)
+	c := companytest.Create(t, s, "Acme")
+	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
 	conn, observer := connect(t, cfg), connect(t, cfg)
 	unlock := lockRow(t, conn, c.ID)
 
@@ -160,7 +161,7 @@ func TestCallerGivesUp(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	result := make(chan error, 1)
 	go func() {
-		_, err := s.Update(ctx, c.ID, changeTo(next, event(company.Updated, next)))
+		_, err := s.Update(ctx, c.ID, changeTo(next, companytest.Event(next, company.Updated)))
 		result <- err
 	}()
 	waitUntil(1)
@@ -172,13 +173,13 @@ func TestCallerGivesUp(t *testing.T) {
 
 	ctx, cancel = context.WithTimeout(t.Context(), shortWait)
 	defer cancel()
-	_, err := s.Update(ctx, c.ID, changeTo(next, event(company.Updated, next)))
+	_, err := s.Update(ctx, c.ID, changeTo(next, companytest.Event(next, company.Updated)))
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, company.ErrUnavailable) {
 		t.Errorf("Update = %v, want only context.DeadlineExceeded", err)
 	}
 
 	unlock()
-	expectStored(t, s, c)
+	companytest.Expect(t, s, c)
 }
 
 // The server ends the connection after the lock is taken and before anything
@@ -187,8 +188,8 @@ func TestConnectionLostDuringTransaction(t *testing.T) {
 	t.Parallel()
 	cfg := newDatabase(t, migratedDB)
 	s := newStore(t, cfg)
-	c := create(t, s, "Acme")
-	next := build(t, c.ID, "Umbrella", 2)
+	c := companytest.Create(t, s, "Acme")
+	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
 	admin := connect(t, cfg)
 
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
@@ -198,10 +199,10 @@ func TestConnectionLostDuringTransaction(t *testing.T) {
 		if n != 1 {
 			t.Errorf("ended %d connections, want 1", n)
 		}
-		return next, event(company.Updated, next), true, nil
+		return next, companytest.Event(next, company.Updated), true, nil
 	})
 	expectUnavailable(t, "Update", err)
-	expectStored(t, s, c) // the pool has replaced the lost connection
+	companytest.Expect(t, s, c) // the pool has replaced the lost connection
 	if n := countEvents(t, admin); n != 1 {
 		t.Errorf("the outbox has %d events, want 1", n)
 	}
@@ -237,16 +238,16 @@ func TestConnectionLostDuringCommit(t *testing.T) {
 			defer closePool(t, pool)
 			broken := NewStore(pool, cfg.AcquireTimeout, propagation.TraceContext{})
 
-			c := build(t, uuid.NewV7(), "Acme", 1)
-			expectUnavailable(t, "Create", broken.Create(t.Context(), c, event(company.Created, c)))
+			c := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
+			expectUnavailable(t, "Create", broken.Create(t.Context(), c, companytest.Event(c, company.Created)))
 			if n := countEvents(t, connect(t, cfg)); n != tt.wantEvents {
 				t.Errorf("the outbox has %d events, want %d", n, tt.wantEvents)
 			}
 			if _, err := healthy.Get(t.Context(), c.ID); (err == nil) != tt.committed {
 				t.Errorf("Get = %v; want the company to be stored: %t", err, tt.committed)
 			}
-			again := build(t, uuid.NewV7(), "Acme", 1)
-			if err := healthy.Create(t.Context(), again, event(company.Created, again)); !errors.Is(err, tt.wantRetry) {
+			again := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
+			if err := healthy.Create(t.Context(), again, companytest.Event(again, company.Created)); !errors.Is(err, tt.wantRetry) {
 				t.Errorf("second Create = %v, want %v", err, tt.wantRetry)
 			}
 		})

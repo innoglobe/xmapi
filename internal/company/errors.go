@@ -17,12 +17,12 @@ var (
 	ErrUnavailable = errors.New("company store is temporarily unavailable")
 )
 
-// Field names used in FieldError.Field and Event.Changed. Adapters translate
-// them to the names of their own format.
+// Field names used in FieldError.Field and Event.Changed. They are the names
+// that clients see in the API and in the events, so nobody has to translate them.
 const (
 	FieldName        = "name"
 	FieldDescription = "description"
-	FieldEmployees   = "employees"
+	FieldEmployees   = "amountOfEmployees"
 	FieldRegistered  = "registered"
 	FieldType        = "type"
 )

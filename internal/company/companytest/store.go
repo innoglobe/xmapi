@@ -1,5 +1,6 @@
 // Package companytest helps to test code that uses the company package: it has
-// an in-memory store and the contract tests that every company.Store must pass.
+// an in-memory store, the contract tests that every company.Store must pass, and
+// the helpers that these tests share with others.
 package companytest
 
 import (

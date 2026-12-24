@@ -144,10 +144,10 @@ func execute(t *testing.T, conn *pgx.Conn, sql string, args ...any) {
 	}
 }
 
-func queryInt(t *testing.T, conn *pgx.Conn, sql string, args ...any) int {
+func queryInt(t *testing.T, conn *pgx.Conn, sql string) int {
 	t.Helper()
 	var n int
-	if err := conn.QueryRow(t.Context(), sql, args...).Scan(&n); err != nil {
+	if err := conn.QueryRow(t.Context(), sql).Scan(&n); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
 	return n

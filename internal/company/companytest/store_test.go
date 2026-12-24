@@ -14,15 +14,15 @@ func TestInMemoryStore(t *testing.T) {
 func TestEventsFollowTheChanges(t *testing.T) {
 	t.Parallel()
 	s := NewStore()
-	c := create(t, s, "Acme")
+	c := Create(t, s, "Acme")
 
-	taken := build(t, c.ID, "Acme", "", 1, 1)
+	taken := Build(t, c.ID, "Acme", "", 1, 1)
 	taken.ID[0]++ // another company with the same name
-	if err := s.Create(t.Context(), taken, event(taken, company.Created)); err == nil {
+	if err := s.Create(t.Context(), taken, Event(taken, company.Created)); err == nil {
 		t.Error("a taken name was accepted")
 	}
 	err := s.Delete(t.Context(), c.ID, func(cur company.Company) (company.Event, error) {
-		return event(cur, company.Deleted), nil
+		return Event(cur, company.Deleted), nil
 	})
 	if err != nil {
 		t.Fatal(err)
