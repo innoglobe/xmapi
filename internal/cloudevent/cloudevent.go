@@ -12,6 +12,9 @@ import (
 	"github.com/innoglobe/xmapi/internal/company"
 )
 
+// ContentType is the media type of an encoded event.
+const ContentType = "application/cloudevents+json"
+
 type envelope struct {
 	SpecVersion     string    `json:"specversion"`
 	ID              uuid.UUID `json:"id"`

@@ -27,6 +27,7 @@ type Config struct {
 	HTTP      HTTP      `koanf:"http"`
 	Admin     Admin     `koanf:"admin"`
 	Database  Database  `koanf:"database"`
+	Kafka     Kafka     `koanf:"kafka"`
 	Relay     Relay     `koanf:"relay"`
 	Shutdown  Shutdown  `koanf:"shutdown"`
 	Log       Log       `koanf:"log"`
@@ -63,6 +64,16 @@ type Database struct {
 	LockTimeout              time.Duration `koanf:"lock_timeout"`
 	StatementTimeout         time.Duration `koanf:"statement_timeout"`
 	IdleInTransactionTimeout time.Duration `koanf:"idle_in_transaction_timeout"`
+}
+
+// Kafka configures the connections to Kafka.
+type Kafka struct {
+	Brokers        string        `koanf:"brokers"` // host:port, separated by commas
+	ProduceTimeout time.Duration `koanf:"produce_timeout"`
+	TLS            bool          `koanf:"tls"`
+	SASLMechanism  string        `koanf:"sasl_mechanism"` // empty means no login
+	Username       string        `koanf:"username"`
+	Password       string        `koanf:"password"` // never in config.yaml, only in the environment
 }
 
 // Relay configures how events get from the outbox to Kafka.
@@ -148,6 +159,7 @@ func (c Config) validate() error {
 		checkPositive("http.max_header_bytes", c.HTTP.MaxHeaderBytes),
 		checkAddr("admin.addr", c.Admin.Addr),
 		c.Database.validate(),
+		c.Kafka.validate(),
 		checkPositive("relay.batch_size", c.Relay.BatchSize),
 		checkPositive("relay.poll_interval", c.Relay.PollInterval),
 		checkPositive("relay.retention", c.Relay.Retention),
@@ -179,6 +191,21 @@ func (d Database) validate() error {
 		checkServerTimeout("database.statement_timeout", d.StatementTimeout),
 		checkServerTimeout("database.idle_in_transaction_timeout", d.IdleInTransactionTimeout),
 	)
+}
+
+func (k Kafka) validate() error {
+	errs := []error{
+		checkPositive("kafka.produce_timeout", k.ProduceTimeout),
+		check(slices.Contains([]string{"", "SCRAM-SHA-256", "SCRAM-SHA-512"}, k.SASLMechanism),
+			"kafka.sasl_mechanism", "must be empty, SCRAM-SHA-256 or SCRAM-SHA-512"),
+	}
+	for broker := range strings.SplitSeq(k.Brokers, ",") {
+		errs = append(errs, checkAddr("kafka.brokers", broker))
+	}
+	if k.SASLMechanism != "" {
+		errs = append(errs, checkNotEmpty("kafka.username", k.Username), checkNotEmpty("kafka.password", k.Password))
+	}
+	return errors.Join(errs...)
 }
 
 func (t Telemetry) checkEndpoint() error {
