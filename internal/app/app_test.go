@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +31,11 @@ func testConfig() config.Config {
 			IdleTimeout:       testTimeout,
 			MaxHeaderBytes:    16 << 10,
 		},
-		Admin:     config.Admin{Addr: "127.0.0.1:0"},
+		Admin: config.Admin{Addr: "127.0.0.1:0"},
+		// Nobody listens on this port.
+		Database: config.Database{
+			Host: "127.0.0.1", Port: 1, Name: "xmapi", User: "xmapi", SSLMode: "disable", MaxConns: 2,
+		},
 		Shutdown:  config.Shutdown{HTTPTimeout: testTimeout, TelemetryTimeout: time.Second},
 		Telemetry: config.Telemetry{Environment: "test"},
 	}
@@ -42,7 +47,20 @@ type running struct {
 	stop             context.CancelFunc // what SIGTERM does
 	done             chan error         // receives the result of run
 	logs             *syncBuffer
+	db               *fakeDatabase
 }
+
+// fakeDatabase answers every ping until a test makes it fail.
+type fakeDatabase struct{ down, closed atomic.Bool }
+
+func (d *fakeDatabase) Ping(context.Context) error {
+	if d.down.Load() {
+		return errors.New("connection refused")
+	}
+	return nil
+}
+
+func (d *fakeDatabase) Close() { d.closed.Store(true) }
 
 func start(t *testing.T, cfg config.Config, api http.HandlerFunc) running {
 	t.Helper()
@@ -50,11 +68,12 @@ func start(t *testing.T, cfg config.Config, api http.HandlerFunc) running {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logs := &syncBuffer{}
+	logs, db := &syncBuffer{}, &fakeDatabase{}
 	s := service{
 		cfg:           cfg,
 		logger:        telemetry.NewLogger(logs, slog.LevelInfo),
 		tel:           tel,
+		db:            db,
 		api:           api,
 		apiListener:   listen(t),
 		adminListener: listen(t),
@@ -69,6 +88,7 @@ func start(t *testing.T, cfg config.Config, api http.HandlerFunc) running {
 		stop:     stop,
 		done:     done,
 		logs:     logs,
+		db:       db,
 	}
 }
 
@@ -136,6 +156,9 @@ func TestShutdownWaitsForRequests(t *testing.T) {
 
 	svc.stop()
 	waitForStatus(t, svc.adminURL+"/readyz", http.StatusServiceUnavailable)
+	if svc.db.closed.Load() {
+		t.Error("the database was closed while a request was in progress")
+	}
 	close(release)
 
 	if got := receive(t, status, "the response"); got != http.StatusOK {
@@ -143,6 +166,27 @@ func TestShutdownWaitsForRequests(t *testing.T) {
 	}
 	if err := receive(t, svc.done, "the shutdown"); err != nil {
 		t.Errorf("run = %v, want nil", err)
+	}
+}
+
+func TestReadinessFollowsTheDatabase(t *testing.T) {
+	t.Parallel()
+	svc := start(t, testConfig(), nil)
+	waitForStatus(t, svc.adminURL+"/readyz", http.StatusOK)
+	svc.db.down.Store(true)
+	waitForStatus(t, svc.adminURL+"/readyz", http.StatusServiceUnavailable)
+	if !strings.Contains(svc.logs.String(), "connection refused") {
+		t.Errorf("the reason is not in the log:\n%s", svc.logs)
+	}
+	svc.db.down.Store(false)
+	waitForStatus(t, svc.adminURL+"/readyz", http.StatusOK)
+
+	svc.stop()
+	if err := receive(t, svc.done, "the shutdown"); err != nil {
+		t.Errorf("run = %v, want nil", err)
+	}
+	if !svc.db.closed.Load() {
+		t.Error("the database was not closed")
 	}
 }
 
@@ -216,6 +260,42 @@ func TestServe(t *testing.T) {
 	if err := receive(t, done, "Serve"); err != nil && !errors.Is(err, context.Canceled) {
 		t.Errorf("Serve = %v", err)
 	}
+}
+
+func TestServeWithoutDatabase(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan error, 1)
+	logs := &syncBuffer{}
+	go func() { done <- Serve(ctx, testConfig(), "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
+
+	adminURL := "http://" + waitForAdminAddr(t, logs)
+	waitForStatus(t, adminURL+"/readyz", http.StatusServiceUnavailable)
+	if got := get(t.Context(), adminURL+"/healthz"); got != http.StatusOK {
+		t.Errorf("/healthz = %d, want 200", got)
+	}
+	stop()
+	if err := receive(t, done, "Serve"); err != nil {
+		t.Errorf("Serve = %v, want nil", err)
+	}
+}
+
+// waitForAdminAddr reads the port that the system has chosen from the log.
+func waitForAdminAddr(t *testing.T, logs *syncBuffer) string {
+	t.Helper()
+	for deadline := time.Now().Add(testTimeout); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		for line := range strings.Lines(logs.String()) {
+			var record struct {
+				AdminAddr string `json:"admin_addr"`
+			}
+			if json.Unmarshal([]byte(line), &record) == nil && record.AdminAddr != "" {
+				return record.AdminAddr
+			}
+		}
+	}
+	t.Fatalf("the admin address is not in the log:\n%s", logs)
+	return ""
 }
 
 func TestServePortInUse(t *testing.T) {

@@ -1,15 +1,27 @@
 package httpapi
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"sync/atomic"
+	"time"
 )
 
+// readinessTimeout is longer than a request waits for a database connection.
+// A busy database must not look like a missing one.
+const readinessTimeout = time.Second
+
 // Readiness tells the load balancer whether to send traffic to this instance.
-// The zero value is ready.
+// It is ready if the database answers and no shutdown has begun.
 type Readiness struct {
-	stopping atomic.Bool
+	pingDatabase func(context.Context) error
+	stopping     atomic.Bool
+}
+
+// NewReadiness returns a Readiness that calls pingDatabase for every probe.
+func NewReadiness(pingDatabase func(context.Context) error) *Readiness {
+	return &Readiness{pingDatabase: pingDatabase}
 }
 
 // Stop makes /readyz fail from now on. It is called when a shutdown begins.
@@ -22,9 +34,15 @@ func NewAdminHandler(readiness *Readiness, metrics http.Handler) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeStatus(w, http.StatusOK, `{"status":"ok"}`)
 	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if readiness.stopping.Load() {
 			writeStatus(w, http.StatusServiceUnavailable, `{"status":"shutting down"}`)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), readinessTimeout)
+		defer cancel()
+		if err := readiness.pingDatabase(ctx); err != nil {
+			writeStatus(w, http.StatusServiceUnavailable, `{"status":"database unavailable"}`)
 			return
 		}
 		writeStatus(w, http.StatusOK, `{"status":"ready"}`)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/innoglobe/xmapi/internal/config"
 	"github.com/innoglobe/xmapi/internal/httpapi"
+	"github.com/innoglobe/xmapi/internal/postgres"
 	"github.com/innoglobe/xmapi/internal/telemetry"
 )
 
@@ -29,6 +30,14 @@ func Serve(ctx context.Context, cfg config.Config, version string, logger *slog.
 	if err != nil {
 		return fmt.Errorf("setting up telemetry: %w", err)
 	}
+
+	// This does not connect yet. Without a database the service starts all the
+	// same, and /readyz keeps traffic away until the database answers.
+	pool, err := postgres.NewPool(ctx, cfg.Database, tel.TracerProvider(), tel.MeterProvider())
+	if err != nil {
+		return fmt.Errorf("setting up the database: %w", err)
+	}
+	defer pool.Close() // for a failed start; closing it twice is fine
 
 	// Listen before serving, so that a port in use fails the start.
 	var lc net.ListenConfig
@@ -51,6 +60,7 @@ func Serve(ctx context.Context, cfg config.Config, version string, logger *slog.
 		cfg:    cfg,
 		logger: logger,
 		tel:    tel,
+		db:     pool,
 		api: httpapi.NewHandler(httpapi.Options{
 			TracerProvider: tel.TracerProvider(),
 			MeterProvider:  tel.MeterProvider(),
@@ -67,9 +77,16 @@ type service struct {
 	cfg           config.Config
 	logger        *slog.Logger
 	tel           *telemetry.Telemetry
+	db            database
 	api           http.Handler
 	apiListener   net.Listener
 	adminListener net.Listener
+}
+
+// database is the part of the connection pool that the lifecycle needs.
+type database interface {
+	Ping(ctx context.Context) error
+	Close()
 }
 
 func (s service) run(ctx context.Context) error {
@@ -78,10 +95,10 @@ func (s service) run(ctx context.Context) error {
 	requestCtx, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelRequests()
 
-	var readiness httpapi.Readiness
+	readiness := httpapi.NewReadiness(s.pingDatabase)
 	api := s.newServer(requestCtx, s.api)
 	admin := s.newServer(requestCtx, nil)
-	admin.Handler = httpapi.NewAdminHandler(&readiness, s.tel.MetricsHandler(admin.ErrorLog))
+	admin.Handler = httpapi.NewAdminHandler(readiness, s.tel.MetricsHandler(admin.ErrorLog))
 
 	failed := make(chan error, 2)
 	go func() { failed <- serve(api, s.apiListener, "api") }()
@@ -104,18 +121,31 @@ func (s service) run(ctx context.Context) error {
 	// 2. Stop accepting requests and wait for those in progress.
 	httpErr := s.stopAPI(ctx, api, cancelRequests)
 
-	// 3. Send the last spans. A missing collector is not a failed shutdown.
+	// 3. Close the database connections. No request needs them any more.
+	s.db.Close()
+
+	// 4. Send the last spans. A missing collector is not a failed shutdown.
 	telCtx, cancelTel := context.WithTimeout(ctx, s.cfg.Shutdown.TelemetryTimeout)
 	defer cancelTel()
 	if err := s.tel.Shutdown(telCtx); err != nil {
 		s.logger.WarnContext(ctx, "some telemetry was lost", slog.Any("error", err))
 	}
 
-	// 4. The admin server goes last, so probes work during the shutdown.
+	// 5. The admin server goes last, so probes work during the shutdown.
 	adminErr := admin.Close()
 
 	s.logger.InfoContext(ctx, "stopped")
 	return errors.Join(runErr, httpErr, adminErr)
+}
+
+// pingDatabase logs why the database cannot be reached, because /readyz does
+// not say it.
+func (s service) pingDatabase(ctx context.Context) error {
+	err := s.db.Ping(ctx)
+	if err != nil {
+		s.logger.WarnContext(ctx, "database unavailable", slog.Any("error", err))
+	}
+	return err
 }
 
 // stopAPI waits for the requests in progress. When the time is up it cancels
