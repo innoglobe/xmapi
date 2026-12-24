@@ -26,6 +26,13 @@ func TestRun(t *testing.T) {
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "Usage: xmapi"},
 		{name: "unknown flag", args: []string{"serve", "--nope"}, wantCode: 2, wantStderr: "nope"},
 		{name: "extra argument", args: []string{"serve", "now"}, wantCode: 2, wantStderr: `unexpected argument "now"`},
+		{name: "migrate without a direction", args: []string{"migrate"}, wantCode: 2, wantStderr: "xmapi migrate up"},
+		{name: "migrate down", args: []string{"migrate", "down"}, wantCode: 2, wantStderr: "xmapi migrate up"},
+		{
+			name: "migrate without a database", args: []string{"migrate", "up", configFlag},
+			environ:  []string{"XMAPI_DATABASE__HOST=127.0.0.1", "XMAPI_DATABASE__PORT=1"},
+			wantCode: 1, wantStderr: "xmapi migrate up: applying migrations",
+		},
 		{name: "missing config", args: []string{"serve", "--config=none.yaml"}, wantCode: 1, wantStderr: "none.yaml"},
 		{
 			name: "invalid config", args: []string{"serve", configFlag},

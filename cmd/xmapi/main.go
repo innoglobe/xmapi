@@ -16,6 +16,7 @@ import (
 
 	"github.com/innoglobe/xmapi/internal/app"
 	"github.com/innoglobe/xmapi/internal/config"
+	"github.com/innoglobe/xmapi/internal/postgres"
 	"github.com/innoglobe/xmapi/internal/telemetry"
 )
 
@@ -23,10 +24,11 @@ const usage = `Usage: xmapi <command> [flags]
 
 Commands:
   serve        Run the API
+  migrate up   Create or update the database tables
   healthcheck  Exit with 0 if the local service is alive
   help         Show this help
 
-Flags of serve and healthcheck:
+Flags of serve, migrate up and healthcheck:
   --config     Path of the config file (default "config.yaml")
 `
 
@@ -49,24 +51,32 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		return 2
 	}
 
+	name, args := args[0], args[1:]
 	var command func(context.Context, config.Config, io.Writer) error
-	switch args[0] {
+	switch name {
 	case "serve":
 		command = serve
+	case "migrate":
+		if len(args) == 0 || args[0] != "up" {
+			fmt.Fprintf(stderr, "migrate needs a direction: xmapi migrate up\n\n%s", usage)
+			return 2
+		}
+		name, args = "migrate up", args[1:]
+		command = migrate
 	case "healthcheck":
 		command = healthcheck
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
 	default:
-		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
+		fmt.Fprintf(stderr, "unknown command %q\n\n%s", name, usage)
 		return 2
 	}
 
-	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configPath := flags.String("config", "config.yaml", "path of the config file")
-	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return 0
 	} else if err != nil {
 		return 2 // the flag package has printed the reason
@@ -81,7 +91,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		err = command(ctx, cfg, stdout)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "xmapi %s: %v\n", args[0], err)
+		fmt.Fprintf(stderr, "xmapi %s: %v\n", name, err)
 		return 1
 	}
 	return 0
@@ -89,6 +99,10 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 
 func serve(ctx context.Context, cfg config.Config, stdout io.Writer) error {
 	return app.Serve(ctx, cfg, version, telemetry.NewLogger(stdout, cfg.Log.Level))
+}
+
+func migrate(ctx context.Context, cfg config.Config, stdout io.Writer) error {
+	return postgres.Migrate(ctx, cfg.Database, telemetry.NewLogger(stdout, cfg.Log.Level))
 }
 
 // healthcheck calls /healthz of the service on this machine. The container

@@ -14,6 +14,19 @@ http: # public API
 admin: # health, readiness and metrics; keep this port internal
   addr: ":9090"
 
+database: # PostgreSQL; the password comes only from XMAPI_DATABASE__PASSWORD
+  host: localhost
+  port: 5432
+  name: xmapi
+  user: xmapi
+  sslmode: disable # disable, require, verify-ca or verify-full; use verify-full in production
+  sslrootcert: "" # CA file for verify-ca and verify-full; empty uses the system's CAs
+  max_conns: 20
+  acquire_timeout: 500ms # how long a request waits for a free connection
+  lock_timeout: 1s # how long a change waits for another change of the same company
+  statement_timeout: 3s
+  idle_in_transaction_timeout: 10s # after this, the server ends a transaction that does nothing
+
 shutdown:
   drain_delay: 5s # /readyz fails for this long before the API stops accepting requests
   http_timeout: 10s # time for in-flight requests to finish

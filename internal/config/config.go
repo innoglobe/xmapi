@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ const envPrefix = "XMAPI_"
 type Config struct {
 	HTTP      HTTP      `koanf:"http"`
 	Admin     Admin     `koanf:"admin"`
+	Database  Database  `koanf:"database"`
 	Shutdown  Shutdown  `koanf:"shutdown"`
 	Log       Log       `koanf:"log"`
 	Telemetry Telemetry `koanf:"telemetry"`
@@ -43,6 +45,23 @@ type HTTP struct {
 // Admin configures the internal server for health checks and metrics.
 type Admin struct {
 	Addr string `koanf:"addr"`
+}
+
+// Database configures the connections to PostgreSQL.
+type Database struct {
+	Host        string `koanf:"host"`
+	Port        int    `koanf:"port"`
+	Name        string `koanf:"name"`
+	User        string `koanf:"user"`
+	Password    string `koanf:"password"` // never in config.yaml, only in the environment
+	SSLMode     string `koanf:"sslmode"`
+	SSLRootCert string `koanf:"sslrootcert"`
+
+	MaxConns                 int32         `koanf:"max_conns"`
+	AcquireTimeout           time.Duration `koanf:"acquire_timeout"`
+	LockTimeout              time.Duration `koanf:"lock_timeout"`
+	StatementTimeout         time.Duration `koanf:"statement_timeout"`
+	IdleInTransactionTimeout time.Duration `koanf:"idle_in_transaction_timeout"`
 }
 
 // Shutdown bounds each step of a graceful shutdown.
@@ -119,14 +138,33 @@ func (c Config) validate() error {
 		checkPositive("http.idle_timeout", c.HTTP.IdleTimeout),
 		checkPositive("http.max_header_bytes", c.HTTP.MaxHeaderBytes),
 		checkAddr("admin.addr", c.Admin.Addr),
+		c.Database.validate(),
 		check(c.Shutdown.DrainDelay >= 0, "shutdown.drain_delay", "must not be negative"),
 		checkPositive("shutdown.http_timeout", c.Shutdown.HTTPTimeout),
 		checkPositive("shutdown.telemetry_timeout", c.Shutdown.TelemetryTimeout),
-		check(c.Telemetry.Environment != "", "telemetry.environment", "must not be empty"),
+		checkNotEmpty("telemetry.environment", c.Telemetry.Environment),
 		c.Telemetry.checkEndpoint(),
 		// Written this way round so that NaN fails too.
 		check(c.Telemetry.SampleRatio >= 0 && c.Telemetry.SampleRatio <= 1,
 			"telemetry.sample_ratio", "must be between 0 and 1"),
+	)
+}
+
+func (d Database) validate() error {
+	return errors.Join(
+		checkNotEmpty("database.host", d.Host),
+		check(d.Port >= 1 && d.Port <= 65535, "database.port", "must be between 1 and 65535"),
+		checkNotEmpty("database.name", d.Name),
+		checkNotEmpty("database.user", d.User),
+		// PostgreSQL also has "allow" and "prefer", but they can silently fall
+		// back to a connection without TLS.
+		check(slices.Contains([]string{"disable", "require", "verify-ca", "verify-full"}, d.SSLMode),
+			"database.sslmode", "must be disable, require, verify-ca or verify-full"),
+		checkPositive("database.max_conns", d.MaxConns),
+		checkPositive("database.acquire_timeout", d.AcquireTimeout),
+		checkServerTimeout("database.lock_timeout", d.LockTimeout),
+		checkServerTimeout("database.statement_timeout", d.StatementTimeout),
+		checkServerTimeout("database.idle_in_transaction_timeout", d.IdleInTransactionTimeout),
 	)
 }
 
@@ -144,7 +182,17 @@ func check(ok bool, key, msg string) error {
 	return errors.New(key + ": " + msg)
 }
 
-func checkPositive[T int | time.Duration](key string, v T) error {
+func checkNotEmpty(key, v string) error {
+	return check(v != "", key, "must not be empty")
+}
+
+// checkServerTimeout checks a limit that PostgreSQL enforces. It counts in
+// milliseconds and takes 0 as "no limit".
+func checkServerTimeout(key string, v time.Duration) error {
+	return check(v >= time.Millisecond, key, "must be at least 1ms")
+}
+
+func checkPositive[T int | int32 | time.Duration](key string, v T) error {
 	return check(v > 0, key, "must be greater than 0")
 }
 

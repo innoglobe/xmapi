@@ -29,7 +29,19 @@ func TestLoadDefaultFile(t *testing.T) {
 			IdleTimeout:       time.Minute,
 			MaxHeaderBytes:    16 << 10,
 		},
-		Admin:    Admin{Addr: ":9090"},
+		Admin: Admin{Addr: ":9090"},
+		Database: Database{
+			Host:                     "localhost",
+			Port:                     5432,
+			Name:                     "xmapi",
+			User:                     "xmapi",
+			SSLMode:                  "disable",
+			MaxConns:                 20,
+			AcquireTimeout:           500 * time.Millisecond,
+			LockTimeout:              time.Second,
+			StatementTimeout:         3 * time.Second,
+			IdleInTransactionTimeout: 10 * time.Second,
+		},
 		Shutdown: Shutdown{DrainDelay: 5 * time.Second, HTTPTimeout: 10 * time.Second, TelemetryTimeout: 2 * time.Second},
 		Log:      Log{Level: slog.LevelInfo},
 		Telemetry: Telemetry{
@@ -49,6 +61,8 @@ func TestLoadEnvOverrides(t *testing.T) {
 	got, err := Load(defaultFile, []string{
 		"XMAPI_HTTP__ADDR=127.0.0.1:18080",
 		"XMAPI_HTTP__MAX_HEADER_BYTES=1024",
+		"XMAPI_DATABASE__PASSWORD=12345",
+		"XMAPI_DATABASE__MAX_CONNS=5",
 		"XMAPI_SHUTDOWN__DRAIN_DELAY=0s",
 		"XMAPI_LOG__LEVEL=debug",
 		"XMAPI_TELEMETRY__OTLP_ENDPOINT=",
@@ -65,6 +79,8 @@ func TestLoadEnvOverrides(t *testing.T) {
 	}
 	want.HTTP.Addr = "127.0.0.1:18080"
 	want.HTTP.MaxHeaderBytes = 1024
+	want.Database.Password = "12345"
+	want.Database.MaxConns = 5
 	want.Shutdown.DrainDelay = 0
 	want.Log.Level = slog.LevelDebug
 	want.Telemetry.OTLPEndpoint = ""
@@ -90,6 +106,11 @@ func TestLoadRejects(t *testing.T) {
 		{"address without port", []string{"XMAPI_HTTP__ADDR=localhost"}, []string{"http.addr"}},
 		{"port out of range", []string{"XMAPI_ADMIN__ADDR=:70000"}, []string{"admin.addr"}},
 		{"endpoint with scheme", []string{"XMAPI_TELEMETRY__OTLP_ENDPOINT=http://host:4317"}, []string{"telemetry.otlp_endpoint"}},
+		{"no database host", []string{"XMAPI_DATABASE__HOST="}, []string{"database.host"}},
+		{"database port 0", []string{"XMAPI_DATABASE__PORT=0"}, []string{"database.port"}},
+		{"sslmode that may skip TLS", []string{"XMAPI_DATABASE__SSLMODE=prefer"}, []string{"database.sslmode"}},
+		{"no connections", []string{"XMAPI_DATABASE__MAX_CONNS=0"}, []string{"database.max_conns"}},
+		{"too short for the server", []string{"XMAPI_DATABASE__LOCK_TIMEOUT=500us"}, []string{"database.lock_timeout"}},
 		{"negative drain delay", []string{"XMAPI_SHUTDOWN__DRAIN_DELAY=-1s"}, []string{"shutdown.drain_delay"}},
 		{"ratio above 1", []string{"XMAPI_TELEMETRY__SAMPLE_RATIO=1.5"}, []string{"telemetry.sample_ratio"}},
 		{"ratio NaN", []string{"XMAPI_TELEMETRY__SAMPLE_RATIO=NaN"}, []string{"telemetry.sample_ratio"}},

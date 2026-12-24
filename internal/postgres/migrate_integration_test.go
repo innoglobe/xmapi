@@ -1,0 +1,104 @@
+//go:build integration
+
+package postgres
+
+import (
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestMigrate(t *testing.T) {
+	t.Parallel()
+	cfg := newDatabase(t, emptyDB)
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+
+	for _, want := range []string{"applied=1", "applied=0"} {
+		logs.Reset()
+		if err := Migrate(t.Context(), cfg, logger); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log = %q, want it to contain %q", &logs, want)
+		}
+	}
+	conn := connect(t, cfg)
+	execute(t, conn, "SELECT id FROM companies")
+	execute(t, conn, "SELECT id FROM outbox")
+}
+
+// Several instances may start their migration at the same time.
+func TestMigrateConcurrently(t *testing.T) {
+	t.Parallel()
+	cfg := newDatabase(t, emptyDB)
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			if err := Migrate(t.Context(), cfg, slog.New(slog.DiscardHandler)); err != nil {
+				t.Errorf("Migrate = %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := queryInt(t, connect(t, cfg), "SELECT count(*) FROM goose_db_version WHERE version_id = 1"); n != 1 {
+		t.Errorf("the migration was recorded %d times, want 1", n)
+	}
+}
+
+// The table repeats the rules of the domain, in case something else writes to it.
+func TestCompaniesTableRejectsInvalidRows(t *testing.T) {
+	t.Parallel()
+	conn := connect(t, newDatabase(t, migratedDB))
+	insert := func(column, value string) error {
+		values := map[string]string{
+			"id": "gen_random_uuid()", "name": "'Acme'", "name_key": "gen_random_uuid()::text", "description": "NULL",
+			"amount_of_employees": "0", "registered": "true", "type": "'NonProfit'", "version": "1",
+			"created_at": "now()", "updated_at": "now()",
+		}
+		if column != "" {
+			values[column] = value
+		}
+		var columns, exprs []string
+		for c, v := range values {
+			columns, exprs = append(columns, c), append(exprs, v)
+		}
+		_, err := conn.Exec(t.Context(),
+			"INSERT INTO companies ("+strings.Join(columns, ", ")+") VALUES ("+strings.Join(exprs, ", ")+")")
+		return err
+	}
+
+	if err := insert("", ""); err != nil {
+		t.Fatalf("valid row: %v", err)
+	}
+	if err := insert("name", "repeat('ω', 15)"); err != nil {
+		t.Errorf("15 characters in 30 bytes: %v", err)
+	}
+	const notNull, check = "23502", "23514"
+	for _, tt := range []struct{ column, value, code string }{
+		{"name", "''", check},
+		{"name", "repeat('a', 16)", check},
+		{"description", "''", check},
+		{"description", "repeat('a', 3001)", check},
+		{"amount_of_employees", "-1", check},
+		{"type", "'GmbH'", check},
+		{"version", "0", check},
+		{"name", "NULL", notNull},
+		{"name_key", "NULL", notNull},
+		{"amount_of_employees", "NULL", notNull},
+		{"registered", "NULL", notNull},
+		{"type", "NULL", notNull},
+		{"version", "NULL", notNull},
+		{"created_at", "NULL", notNull},
+		{"updated_at", "NULL", notNull},
+	} {
+		err := insert(tt.column, tt.value)
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != tt.code {
+			t.Errorf("%s = %s: error = %v, want code %s", tt.column, tt.value, err, tt.code)
+		}
+	}
+}

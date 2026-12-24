@@ -8,11 +8,22 @@ GOLANGCI := bin/golangci-lint-$(GOLANGCI_VERSION)
 
 .PHONY: help
 help: ## Show this help
-	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 
 .PHONY: build
 build: ## Build the binary into ./bin
 	CGO_ENABLED=0 go build -trimpath -ldflags '-s -w -X main.version=$(VERSION)' -o bin/xmapi ./cmd/xmapi
+
+# Not a secret: it only opens the database of docker-compose.yml.
+run migrate: export XMAPI_DATABASE__PASSWORD ?= xmapi
+
+.PHONY: db
+db: ## Start a local PostgreSQL in Docker
+	docker compose up -d --wait postgres
+
+.PHONY: migrate
+migrate: ## Create or update the tables of the local database
+	go run ./cmd/xmapi migrate up
 
 .PHONY: run
 run: ## Run the API with ./config.yaml
@@ -29,6 +40,10 @@ lint: $(GOLANGCI) ## Run the linters
 .PHONY: test
 test: ## Run the unit tests
 	go test -race ./...
+
+.PHONY: test-integration
+test-integration: ## Run all tests, also those that need Docker
+	go test -race -tags integration ./...
 
 FUZZTIME ?= 20s
 FUZZ_TARGETS := FuzzNewName FuzzNewDescription
