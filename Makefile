@@ -30,6 +30,24 @@ lint: $(GOLANGCI) ## Run the linters
 test: ## Run the unit tests
 	go test -race ./...
 
+FUZZTIME ?= 20s
+FUZZ_TARGETS := FuzzNewName FuzzNewDescription
+
+.PHONY: fuzz $(FUZZ_TARGETS)
+fuzz: ## Fuzz the input validation, FUZZTIME=20s
+	@$(MAKE) --no-print-directory -j$(words $(FUZZ_TARGETS)) $(FUZZ_TARGETS)
+
+$(FUZZ_TARGETS):
+	go test -run '^$$' -fuzz '^$@$$' -fuzztime $(FUZZTIME) -parallel 4 ./internal/company
+
+.PHONY: bench
+bench: ## Run the benchmarks
+	go test -run '^$$' -bench . ./internal/company
+
+.PHONY: escape
+escape: ## Show what the validation code allocates on the heap
+	@go build -gcflags=-m=1 ./internal/company 2>&1 | grep -E 'escapes to heap|moved to heap' | sort -u
+
 .PHONY: tidy
 tidy: ## Tidy go.mod and go.sum
 	go mod tidy

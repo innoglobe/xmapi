@@ -78,6 +78,20 @@ func TestNameKey(t *testing.T) {
 	}
 }
 
+// Case folding splits this letter into j and a combining caron. The key must
+// still be in form NFC, or it would depend on how the folding is implemented.
+func TestNameKeyIsNormalised(t *testing.T) {
+	t.Parallel()
+	const letter = "\u01f0"
+	n, err := NewName(letter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Key() != letter {
+		t.Errorf("key = %+q, want %+q", n.Key(), letter)
+	}
+}
+
 func TestNewDescription(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

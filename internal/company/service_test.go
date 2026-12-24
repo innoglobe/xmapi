@@ -213,6 +213,49 @@ func TestServicePreconditions(t *testing.T) {
 	}
 }
 
+// A request can wait for the lock while another one changes the company. Its
+// timestamp must come from after the wait, or updatedAt would go backwards.
+func TestServiceReadsTheClockUnderTheLock(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	store := companytest.NewStore()
+	wait := func() { now = now.Add(time.Second) }
+	s := company.NewService(waitingStore{store, wait}, func() time.Time { return now }, uuid.NewV7)
+	id := mustCreate(t, s).ID
+
+	c, err := s.Patch(t.Context(), company.PatchCommand{ID: id, Registered: some(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UpdatedAt != now {
+		t.Errorf("updatedAt = %v, want the time after the wait, %v", c.UpdatedAt, now)
+	}
+	if err := s.Delete(t.Context(), company.DeleteCommand{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if ev := lastEvent(t, store, 3); ev.OccurredAt != now {
+		t.Errorf("deleted at %v, want the time after the wait, %v", ev.OccurredAt, now)
+	}
+}
+
+// waitingStore calls wait before it gets the lock on a company.
+type waitingStore struct {
+	*companytest.Store
+	wait func()
+}
+
+func (s waitingStore) Update(
+	ctx context.Context, id uuid.UUID, fn func(company.Company) (company.Company, company.Event, bool, error),
+) (company.Company, error) {
+	s.wait()
+	return s.Store.Update(ctx, id, fn)
+}
+
+func (s waitingStore) Delete(ctx context.Context, id uuid.UUID, fn func(company.Company) (company.Event, error)) error {
+	s.wait()
+	return s.Store.Delete(ctx, id, fn)
+}
+
 func TestServiceStoreUnavailable(t *testing.T) {
 	t.Parallel()
 	s := company.NewService(brokenStore{}, time.Now, uuid.NewV7)
