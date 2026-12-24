@@ -1,0 +1,55 @@
+version: "2"
+
+run:
+  build-tags: [integration]
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - depguard
+    - errorlint
+    - gochecknoglobals
+    - gochecknoinits
+    - gosec
+    - misspell
+    - modernize
+    - nilerr
+    - noctx
+    - revive
+    - sloglint
+    - spancheck
+    - unconvert
+    - usetesting
+  settings:
+    depguard:
+      rules:
+        all:
+          deny:
+            - pkg: github.com/google/uuid
+              desc: use the standard uuid package
+        domain:
+          list-mode: strict
+          files: ["**/internal/company/*.go"]
+          allow: [$gostd, golang.org/x/text]
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: context-as-argument
+        - name: error-strings
+        - name: unused-parameter
+    sloglint:
+      attr-only: true
+      context: scope
+  exclusions:
+    presets: [std-error-handling]
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes: [github.com/innoglobe/xmapi]
