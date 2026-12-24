@@ -1,0 +1,135 @@
+package config
+
+import (
+	"errors"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// defaultFile is the config file we ship, so the tests also prove it is valid.
+const defaultFile = "../../config.yaml"
+
+func TestLoadDefaultFile(t *testing.T) {
+	t.Parallel()
+	got, err := Load(defaultFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Config{
+		HTTP: HTTP{
+			Addr:              ":8080",
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       10 * time.Second,
+			WriteTimeout:      15 * time.Second,
+			IdleTimeout:       time.Minute,
+			MaxHeaderBytes:    16 << 10,
+		},
+		Admin:    Admin{Addr: ":9090"},
+		Shutdown: Shutdown{DrainDelay: 5 * time.Second, HTTPTimeout: 10 * time.Second, TelemetryTimeout: 2 * time.Second},
+		Log:      Log{Level: slog.LevelInfo},
+		Telemetry: Telemetry{
+			Environment:  "local",
+			OTLPEndpoint: "localhost:4317",
+			OTLPInsecure: true,
+			SampleRatio:  1,
+		},
+	}
+	if got != want {
+		t.Errorf("config =\n%+v, want\n%+v", got, want)
+	}
+}
+
+func TestLoadEnvOverrides(t *testing.T) {
+	t.Parallel()
+	got, err := Load(defaultFile, []string{
+		"XMAPI_HTTP__ADDR=127.0.0.1:18080",
+		"XMAPI_HTTP__MAX_HEADER_BYTES=1024",
+		"XMAPI_SHUTDOWN__DRAIN_DELAY=0s",
+		"XMAPI_LOG__LEVEL=debug",
+		"XMAPI_TELEMETRY__OTLP_ENDPOINT=",
+		"XMAPI_TELEMETRY__OTLP_INSECURE=false",
+		"XMAPI_TELEMETRY__SAMPLE_RATIO=0.25",
+		"UNRELATED=ignored",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Load(defaultFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.HTTP.Addr = "127.0.0.1:18080"
+	want.HTTP.MaxHeaderBytes = 1024
+	want.Shutdown.DrainDelay = 0
+	want.Log.Level = slog.LevelDebug
+	want.Telemetry.OTLPEndpoint = ""
+	want.Telemetry.OTLPInsecure = false
+	want.Telemetry.SampleRatio = 0.25
+	if got != want {
+		t.Errorf("config =\n%+v, want\n%+v", got, want)
+	}
+}
+
+func TestLoadRejects(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		env  []string
+		want []string // every string must appear in the error
+	}{
+		{"unknown section", []string{"XMAPI_BOGUS=1"}, []string{"bogus"}},
+		{"unknown nested key", []string{"XMAPI_HTTP__ADRR=:1"}, []string{"adrr"}},
+		{"bad duration", []string{"XMAPI_HTTP__READ_TIMEOUT=soon"}, []string{"http.read_timeout"}},
+		{"bad level", []string{"XMAPI_LOG__LEVEL=loud"}, []string{"level", "loud"}},
+		{"bad bool", []string{"XMAPI_TELEMETRY__OTLP_INSECURE=maybe"}, []string{"otlp_insecure"}},
+		{"address without port", []string{"XMAPI_HTTP__ADDR=localhost"}, []string{"http.addr"}},
+		{"port out of range", []string{"XMAPI_ADMIN__ADDR=:70000"}, []string{"admin.addr"}},
+		{"endpoint with scheme", []string{"XMAPI_TELEMETRY__OTLP_ENDPOINT=http://host:4317"}, []string{"telemetry.otlp_endpoint"}},
+		{"negative drain delay", []string{"XMAPI_SHUTDOWN__DRAIN_DELAY=-1s"}, []string{"shutdown.drain_delay"}},
+		{"ratio above 1", []string{"XMAPI_TELEMETRY__SAMPLE_RATIO=1.5"}, []string{"telemetry.sample_ratio"}},
+		{"ratio NaN", []string{"XMAPI_TELEMETRY__SAMPLE_RATIO=NaN"}, []string{"telemetry.sample_ratio"}},
+		{
+			"all invalid values together",
+			[]string{"XMAPI_HTTP__ADDR=", "XMAPI_HTTP__IDLE_TIMEOUT=0s", "XMAPI_TELEMETRY__ENVIRONMENT="},
+			[]string{"http.addr", "http.idle_timeout", "telemetry.environment"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(defaultFile, tt.env)
+			if err == nil {
+				t.Fatal("Load succeeded, want an error")
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadUnknownFileKey(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("bogus: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, nil); err == nil || !strings.Contains(err.Error(), "bogus") {
+		t.Errorf("error = %v, want it to mention the unknown key", err)
+	}
+}
+
+func TestLoadMissingFile(t *testing.T) {
+	t.Parallel()
+	_, err := Load(filepath.Join(t.TempDir(), "none.yaml"), nil)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("error = %v, want fs.ErrNotExist", err)
+	}
+}

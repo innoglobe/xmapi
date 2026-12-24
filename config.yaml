@@ -1,0 +1,29 @@
+# Default configuration. Every key can be overridden with an environment variable:
+# prefix XMAPI_, upper case, "__" between levels.
+#   http.read_timeout  ->  XMAPI_HTTP__READ_TIMEOUT=20s
+# Unknown keys and invalid values stop the service at startup.
+
+http: # public API
+  addr: ":8080"
+  read_header_timeout: 5s
+  read_timeout: 10s
+  write_timeout: 15s
+  idle_timeout: 60s
+  max_header_bytes: 16384
+
+admin: # health, readiness and metrics; keep this port internal
+  addr: ":9090"
+
+shutdown:
+  drain_delay: 5s # /readyz fails for this long before the API stops accepting requests
+  http_timeout: 10s # time for in-flight requests to finish
+  telemetry_timeout: 2s # time to send the last spans
+
+log:
+  level: info # debug, info, warn or error
+
+telemetry:
+  environment: local
+  otlp_endpoint: "localhost:4317" # OTLP/gRPC host:port; empty turns trace export off
+  otlp_insecure: true # plaintext; set to false when the collector uses TLS
+  sample_ratio: 1.0 # share of new traces to record, from 0 to 1
