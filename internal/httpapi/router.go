@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"log/slog"
 	"net/http"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -11,8 +12,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// maxBodySize is far more than the largest valid company needs.
+const maxBodySize = 64 << 10
+
 // Options holds what the public API handler depends on.
 type Options struct {
+	Logger         *slog.Logger
 	TracerProvider trace.TracerProvider
 	MeterProvider  metric.MeterProvider
 	Propagator     propagation.TextMapPropagator
@@ -20,20 +25,25 @@ type Options struct {
 
 // NewHandler returns the handler of the public API.
 func NewHandler(opts Options) http.Handler {
-	return instrument(http.NewServeMux(), opts)
+	return withMiddleware(http.NewServeMux(), opts)
 }
 
-// instrument adds a server span and the HTTP metrics to every request.
-//
-// The outer middleware starts the span before the route is known.
-// RouteMiddleware must sit directly around the mux: it reads the matched
-// pattern and adds it to the span name and to the metrics.
-func instrument(mux *http.ServeMux, opts Options) http.Handler {
-	outer := otelhttp.NewMiddleware("http.server",
+// withMiddleware adds everything that all requests have in common. The order
+// matters: each step can rely on those around it, for example a panic is caught
+// inside the access log, so its request is logged with status 500.
+func withMiddleware(mux *http.ServeMux, opts Options) http.Handler {
+	// The tracing starts the span before the route is known. RouteMiddleware
+	// adds the route to the span name and to the metrics. It must be inside
+	// everything that copies the request.
+	h := otelhttp.RouteMiddleware(withRouterProblems(mux))
+	h = http.MaxBytesHandler(h, maxBodySize)
+	h = recoverPanics(opts.Logger, h)
+	h = logAccess(opts.Logger, h)
+	h = withRequestID(h)
+	return otelhttp.NewMiddleware("http.server",
 		otelhttp.WithRouteTracking(),
 		otelhttp.WithTracerProvider(opts.TracerProvider),
 		otelhttp.WithMeterProvider(opts.MeterProvider),
 		otelhttp.WithPropagators(opts.Propagator),
-	)
-	return outer(otelhttp.RouteMiddleware(mux))
+	)(h)
 }

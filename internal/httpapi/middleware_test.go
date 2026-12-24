@@ -1,0 +1,208 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"go.opentelemetry.io/otel/codes"
+
+	"github.com/innoglobe/xmapi/internal/telemetry"
+)
+
+// expectProblem checks an error response, except for its trace ID.
+func expectProblem(t *testing.T, rec *httptest.ResponseRecorder, want problem) {
+	t.Helper()
+	if rec.Code != want.Status {
+		t.Errorf("status = %d, want %d", rec.Code, want.Status)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/problem+json" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	var got problem
+	if err := json.Unmarshal(rec.Body.Bytes(), &got, json.RejectUnknownMembers(true)); err != nil {
+		t.Fatalf("%v in %s", err, rec.Body)
+	}
+	if len(got.TraceID) != 32 || strings.Trim(got.TraceID, "0") == "" {
+		t.Errorf("traceId = %q", got.TraceID)
+	}
+	got.TraceID, want.TraceID = "", ""
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Errorf("problem = %s\nwant      %s", gotJSON, wantJSON)
+	}
+}
+
+// logLines returns the log records with this message.
+func logLines(t *testing.T, logs *bytes.Buffer, msg string) []map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for line := range strings.Lines(logs.String()) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["msg"] == msg {
+			found = append(found, record)
+		}
+	}
+	return found
+}
+
+func TestPanic(t *testing.T) {
+	t.Parallel()
+	opts, spans, _ := newOptions(t)
+	var logs bytes.Buffer
+	opts.Logger = telemetry.NewLogger(&logs, slog.LevelInfo)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /error", func(http.ResponseWriter, *http.Request) { panic(errors.New("secret reason")) })
+	mux.HandleFunc("GET /text", func(http.ResponseWriter, *http.Request) { panic("secret reason") })
+	mux.HandleFunc("GET /fine", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "fine") })
+	h := withMiddleware(mux, opts)
+
+	for i, path := range []string{"/error", "/text"} {
+		rec := get(t, h, path, http.Header{requestIDHeader: {"abc"}})
+		expectProblem(t, rec, problem{
+			Type: "about:blank", Title: "Internal Server Error", Status: 500,
+			Detail: "The request failed because of an internal error.", Instance: path,
+		})
+		span := spans.Ended()[i]
+		if span.Status().Code != codes.Error || len(span.Events()) != 1 || span.Events()[0].Name != "exception" {
+			t.Errorf("%s: span status %v with the events %v, want an exception", path, span.Status(), span.Events())
+		}
+		panics := logLines(t, &logs, "panic in handler")
+		if len(panics) != i+1 {
+			t.Fatalf("%s: %d lines about the panic, want %d", path, len(panics), i+1)
+		}
+		stack, _ := panics[i]["stack"].(string)
+		if panics[i]["error"] != "secret reason" || panics[i]["request_id"] != "abc" || !strings.Contains(stack, "TestPanic") {
+			t.Errorf("%s: log = %v", path, panics[i])
+		}
+	}
+	if rec := get(t, h, "/fine", nil); rec.Body.String() != "fine" {
+		t.Errorf("after the panics: %d %q", rec.Code, rec.Body)
+	}
+
+	access := logLines(t, &logs, "request")
+	if len(access) != 3 {
+		t.Fatalf("%d lines in the access log, want 3", len(access))
+	}
+	if access[0]["status"] != 500.0 || access[0]["request_id"] != "abc" || access[0]["trace_id"] == nil {
+		t.Errorf("access log = %v, want status 500 with the IDs", access[0])
+	}
+}
+
+// Half of a response must not look like a complete one.
+func TestPanicAfterTheResponseBegan(t *testing.T) {
+	t.Parallel()
+	opts, _, _ := newOptions(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /half", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "half")
+		_ = http.NewResponseController(w).Flush() // also checks that Unwrap works
+		panic("too late")
+	})
+	mux.HandleFunc("GET /abort", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+	srv := httptest.NewServer(withMiddleware(mux, opts))
+	defer srv.Close()
+
+	fetch := func(path string) (string, error) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		return string(body), err
+	}
+	if body, err := fetch("/half"); body != "half" || err == nil {
+		t.Errorf("got %q, %v; want half a response and an error", body, err)
+	}
+	if body, err := fetch("/abort"); body != "" || err == nil {
+		t.Errorf("got %q, %v; want only an error", body, err)
+	}
+}
+
+func TestAccessLog(t *testing.T) {
+	t.Parallel()
+	opts, spans, _ := newOptions(t)
+	var logs bytes.Buffer
+	opts.Logger = telemetry.NewLogger(&logs, slog.LevelInfo)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /things/{id}", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "12345") })
+	get(t, withMiddleware(mux, opts), "/things/7?token=secret", http.Header{requestIDHeader: {"abc"}})
+
+	if strings.Contains(logs.String(), "secret") {
+		t.Errorf("the query is in the log: %s", &logs)
+	}
+	lines := logLines(t, &logs, "request")
+	if len(lines) != 1 {
+		t.Fatalf("%d lines, want 1", len(lines))
+	}
+	for key, want := range map[string]any{
+		"level": "INFO", "method": "GET", "path": "/things/7", "status": 200.0, "size": 5.0, "request_id": "abc",
+		"trace_id": spans.Ended()[0].SpanContext().TraceID().String(),
+	} {
+		if lines[0][key] != want {
+			t.Errorf("%s = %v, want %v", key, lines[0][key], want)
+		}
+	}
+	if ms, ok := lines[0]["duration_ms"].(float64); !ok || ms < 0 || ms > 10_000 {
+		t.Errorf("duration_ms = %v", lines[0]["duration_ms"])
+	}
+}
+
+func TestRequestID(t *testing.T) {
+	t.Parallel()
+	opts, _, _ := newOptions(t)
+	h := NewHandler(opts)
+	for _, id := range []string{"a", "0194f3c2-7a1e-7b3c-9a51-3f0c2d1e8b7a", "A.b_C-9", strings.Repeat("x", 128)} {
+		if got := get(t, h, "/", http.Header{requestIDHeader: {id}}).Header().Get(requestIDHeader); got != id {
+			t.Errorf("request ID %q became %q", id, got)
+		}
+	}
+	seen := make(map[string]bool)
+	for _, id := range []string{"", "a b", "ä", "a\"b", "a\x00", strings.Repeat("x", 129)} {
+		got := get(t, h, "/", http.Header{requestIDHeader: {id}}).Header().Get(requestIDHeader)
+		if len(got) != 36 || seen[got] {
+			t.Errorf("request ID %q became %q, want a new one", id, got)
+		}
+		seen[got] = true
+	}
+}
+
+func TestRouterProblems(t *testing.T) {
+	t.Parallel()
+	opts, _, _ := newOptions(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /things", func(http.ResponseWriter, *http.Request) {})
+	h := withMiddleware(mux, opts)
+
+	expectProblem(t, get(t, h, "/no%FFpe", nil), problem{
+		Type: "about:blank", Title: "Not Found", Status: 404,
+		Detail: "There is nothing at this path.", Instance: "/no%FFpe",
+	})
+	rec := get(t, h, "/things", nil)
+	expectProblem(t, rec, problem{
+		Type: "about:blank", Title: "Method Not Allowed", Status: 405,
+		Detail: "This path does not support the method GET.", Instance: "/things",
+	})
+	if got := rec.Header().Get("Allow"); got != "POST" {
+		t.Errorf("Allow = %q, want POST", got)
+	}
+	// The router redirects to the clean path, even if nothing is there.
+	if rec := get(t, h, "/a//b", nil); rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/a/b" {
+		t.Errorf("/a//b = %d to %q, want a redirect to /a/b", rec.Code, rec.Header().Get("Location"))
+	}
+}

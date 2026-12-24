@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ func newOptions(t *testing.T) (Options, *tracetest.SpanRecorder, *telemetry.Tele
 	}
 	spans := tracetest.NewSpanRecorder()
 	return Options{
+		Logger:         slog.New(slog.DiscardHandler),
 		TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
 		MeterProvider:  tel.MeterProvider(),
 		Propagator:     tel.Propagator(),
@@ -40,13 +42,13 @@ func get(t *testing.T, h http.Handler, path string, header http.Header) *httptes
 	return rec
 }
 
-func TestInstrumentRecordsRoute(t *testing.T) {
+func TestTracingRecordsRoute(t *testing.T) {
 	t.Parallel()
 	opts, spans, tel := newOptions(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /things/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 
-	get(t, instrument(mux, opts), "/things/42", http.Header{
+	get(t, withMiddleware(mux, opts), "/things/42", http.Header{
 		"Traceparent": {"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"},
 	})
 

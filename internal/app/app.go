@@ -80,6 +80,7 @@ func Serve(ctx context.Context, cfg config.Config, parts Parts, version string, 
 			return errors.Join(fmt.Errorf("starting api server: %w", err), s.adminListener.Close())
 		}
 		s.api = httpapi.NewHandler(httpapi.Options{
+			Logger:         logger,
 			TracerProvider: tel.TracerProvider(),
 			MeterProvider:  tel.MeterProvider(),
 			Propagator:     tel.Propagator(),
