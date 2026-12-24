@@ -27,7 +27,7 @@ func testEvent(t *testing.T, typ company.EventType, description string, changed 
 	case company.Deleted:
 		version = 3
 	}
-	c, err := company.Rehydrate(
+	c, err := company.FromDBCompany(
 		uuid.MustParse("0194f3c2-7a1e-7b3c-9a51-3f0c2d1e8b7a"),
 		"Ωmega & Söhne", description, 50, true, "Sole Proprietorship",
 		snapshotVersion, createdAt, updatedAt,

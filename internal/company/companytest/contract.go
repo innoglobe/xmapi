@@ -278,7 +278,7 @@ func testCancelled(t *testing.T, s company.Store) {
 func Build(t *testing.T, id uuid.UUID, name, description string, employees, version int64) company.Company {
 	t.Helper()
 	createdAt := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
-	c, err := company.Rehydrate(id, name, description, employees, true, "Corporations",
+	c, err := company.FromDBCompany(id, name, description, employees, true, "Corporations",
 		version, createdAt, createdAt.Add(time.Duration(version)*time.Second))
 	if err != nil {
 		t.Errorf("building a test company: %v", err)

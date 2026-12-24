@@ -49,7 +49,7 @@ func queryCompany(ctx context.Context, q querier, sql string, id uuid.UUID) (com
 		description = *r.Description
 	}
 	// pgx returns times in the local time zone.
-	return company.Rehydrate(r.ID, r.Name, description, r.Employees, r.Registered, r.Type,
+	return company.FromDBCompany(r.ID, r.Name, description, r.Employees, r.Registered, r.Type,
 		r.Version, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
 }
 

@@ -208,11 +208,11 @@ func TestApplyInvalid(t *testing.T) {
 	}
 }
 
-func TestRehydrate(t *testing.T) {
+func TestFromDBCompany(t *testing.T) {
 	t.Parallel()
 	want := testCompany(t)
 	want.Version = 3
-	got, err := Rehydrate(want.ID, "Acme", "Widgets", 42, true, "Corporations", 3, want.CreatedAt, want.UpdatedAt)
+	got, err := FromDBCompany(want.ID, "Acme", "Widgets", 42, true, "Corporations", 3, want.CreatedAt, want.UpdatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestRehydrate(t *testing.T) {
 		t.Errorf("company =\n%+v, want\n%+v", got, want)
 	}
 
-	_, err = Rehydrate(want.ID, "", "", 42, true, "LLC", 0, want.CreatedAt, want.UpdatedAt)
+	_, err = FromDBCompany(want.ID, "", "", 42, true, "LLC", 0, want.CreatedAt, want.UpdatedAt)
 	for _, part := range []string{want.ID.String(), "name", "type", "version"} {
 		if err == nil || !strings.Contains(err.Error(), part) {
 			t.Errorf("error = %v, want it to mention %q", err, part)

@@ -40,9 +40,9 @@ func newCompany(cmd CreateCommand, id uuid.UUID, now time.Time) (Company, error)
 	return c, nil
 }
 
-// Rehydrate rebuilds a company from stored values. An empty description means
-// that there is none.
-func Rehydrate(
+// FromDBCompany rebuilds a company from its stored values. An empty description
+// means that there is none.
+func FromDBCompany(
 	id uuid.UUID, name, desc string, employees int64, registered bool, typ string,
 	version int64, createdAt, updatedAt time.Time,
 ) (Company, error) {
