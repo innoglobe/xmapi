@@ -36,8 +36,24 @@ func newPool(t *testing.T, cfg config.Database, tp trace.TracerProvider, mp metr
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
+	t.Cleanup(func() { closePool(t, pool) })
 	return pool
+}
+
+// closePool fails the test if a connection was not given back, because Close
+// waits for all of them.
+func closePool(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	closed := make(chan struct{})
+	go func() {
+		pool.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Error("a connection was never released")
+	}
 }
 
 func newStore(t *testing.T, cfg config.Database) *Store {

@@ -106,7 +106,24 @@ func newDatabase(t *testing.T, template string) config.Database {
 	cfg := server
 	cfg.Name = "test_" + strings.ReplaceAll(uuid.NewV7().String(), "-", "")
 	execute(t, connect(t, server), "CREATE DATABASE "+cfg.Name+" TEMPLATE "+template)
+	t.Cleanup(func() { dropDatabase(t, cfg.Name) })
 	return cfg
+}
+
+// dropDatabase frees the memory of a database, because the server keeps its
+// files there.
+func dropDatabase(t *testing.T, name string) {
+	t.Helper()
+	ctx := context.Background() //nolint:usetesting // t.Context has ended here
+	conn, err := pgx.Connect(ctx, connString(server))
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+		t.Error(err)
+	}
 }
 
 // connect opens a connection next to those of the code under test.

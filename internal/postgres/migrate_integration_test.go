@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pressly/goose/v3/lock"
 )
 
 func TestMigrate(t *testing.T) {
@@ -47,6 +49,27 @@ func TestMigrateConcurrently(t *testing.T) {
 	wg.Wait()
 	if n := queryInt(t, connect(t, cfg), "SELECT count(*) FROM goose_db_version WHERE version_id = 1"); n != 1 {
 		t.Errorf("the migration was recorded %d times, want 1", n)
+	}
+}
+
+func TestMigrateWaitsForTheLock(t *testing.T) {
+	t.Parallel()
+	cfg := newDatabase(t, emptyDB)
+	other := connect(t, cfg)
+	execute(t, other, "SELECT pg_advisory_lock($1)", lock.DefaultLockID)
+
+	ctx, cancel := context.WithTimeout(t.Context(), shortWait)
+	defer cancel()
+	if err := Migrate(ctx, cfg, slog.New(slog.DiscardHandler)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Migrate while another one runs = %v, want it to wait", err)
+	}
+	if n := queryInt(t, other, "SELECT count(*) FROM pg_tables WHERE tablename = 'companies'"); n != 0 {
+		t.Error("the migration ran without the lock")
+	}
+
+	execute(t, other, "SELECT pg_advisory_unlock($1)", lock.DefaultLockID)
+	if err := Migrate(t.Context(), cfg, slog.New(slog.DiscardHandler)); err != nil {
+		t.Errorf("Migrate = %v", err)
 	}
 }
 

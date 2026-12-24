@@ -24,7 +24,8 @@ func Migrate(ctx context.Context, cfg config.Database, logger *slog.Logger) erro
 	db := stdlib.OpenDB(*connConfig)
 	defer db.Close()
 
-	locker, err := lock.NewPostgresSessionLocker()
+	// Try to get the lock every second, for at most 5 minutes.
+	locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, 300))
 	if err != nil {
 		return fmt.Errorf("creating migration lock: %w", err)
 	}

@@ -1,0 +1,280 @@
+//go:build integration
+
+package postgres
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/propagation"
+
+	"github.com/innoglobe/xmapi/internal/company"
+)
+
+// shortWait is a time limit that the tests let expire.
+const shortWait = 100 * time.Millisecond
+
+// expectUnavailable also checks that the error cannot be mistaken for a caller
+// that gave up.
+func expectUnavailable(t *testing.T, what string, err error) {
+	t.Helper()
+	if !errors.Is(err, company.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		t.Errorf("%s = %v, want only ErrUnavailable", what, err)
+	}
+}
+
+// lockRow keeps a company locked until the returned function is called.
+func lockRow(t *testing.T, conn *pgx.Conn, id uuid.UUID) (unlock func()) {
+	t.Helper()
+	execute(t, conn, "BEGIN")
+	execute(t, conn, "SELECT 1 FROM companies WHERE id = $1 FOR UPDATE", id)
+	return func() { execute(t, conn, "ROLLBACK") }
+}
+
+func TestLockedCompany(t *testing.T) {
+	t.Parallel()
+	cfg := newDatabase(t, migratedDB)
+	cfg.LockTimeout = shortWait
+	s := newStore(t, cfg)
+	c, other := create(t, s, "Acme"), create(t, s, "Other")
+	unlock := lockRow(t, connect(t, cfg), c.ID)
+
+	next := build(t, c.ID, "Umbrella", 2)
+	_, updateErr := s.Update(t.Context(), c.ID, changeTo(next, event(company.Updated, next)))
+	expectUnavailable(t, "Update", updateErr)
+	if updateErr != nil && !strings.Contains(updateErr.Error(), "lock timeout") {
+		t.Errorf("Update = %v, want the lock timeout to be the reason", updateErr)
+	}
+	expectUnavailable(t, "Delete", s.Delete(t.Context(), c.ID, func(cur company.Company) (company.Event, error) {
+		return event(company.Deleted, cur), nil
+	}))
+	// Reads and changes of other companies do not wait for the lock.
+	expectStored(t, s, c)
+	otherNext := build(t, other.ID, "Other 2", 2)
+	if _, err := s.Update(t.Context(), other.ID, changeTo(otherNext, event(company.Updated, otherNext))); err != nil {
+		t.Errorf("Update of another company = %v", err)
+	}
+
+	unlock()
+	if _, err := s.Update(t.Context(), c.ID, changeTo(next, event(company.Updated, next))); err != nil {
+		t.Errorf("Update after the lock = %v", err)
+	}
+	expectStored(t, s, next)
+}
+
+// Each of two updates takes the name that the other one has. Neither can work,
+// because the other name is free only if the other update succeeds.
+func TestNameSwap(t *testing.T) {
+	t.Parallel()
+	cfg := newDatabase(t, migratedDB)
+	s := newStore(t, cfg)
+	a, b := create(t, s, "Name A"), create(t, s, "Name B")
+
+	var bothLocked, done sync.WaitGroup
+	bothLocked.Add(2)
+	swap := func(c company.Company, name string) {
+		next := build(t, c.ID, name, 2)
+		ev := event(company.Updated, next)
+		done.Go(func() {
+			_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
+				bothLocked.Done()
+				bothLocked.Wait()
+				return next, ev, true, nil
+			})
+			// The name is taken if the other update has not written yet.
+			if !errors.Is(err, company.ErrUnavailable) && !errors.Is(err, company.ErrNameTaken) {
+				t.Errorf("Update to %q = %v, want ErrUnavailable or ErrNameTaken", name, err)
+			}
+		})
+	}
+	swap(a, "Name B")
+	swap(b, "Name A")
+	done.Wait()
+
+	expectStored(t, s, a)
+	expectStored(t, s, b)
+	if n := countEvents(t, connect(t, cfg)); n != 2 {
+		t.Errorf("the outbox has %d events, want only those of the creates", n)
+	}
+}
+
+func TestPoolIsFull(t *testing.T) {
+	t.Parallel()
+	cfg := newDatabase(t, migratedDB)
+	cfg.MaxConns = 1
+	s := newStore(t, cfg)
+	c := create(t, s, "Acme")
+	// Same pool, but its connection is open now: the limit is only for waiting.
+	impatient := NewStore(s.pool, shortWait, propagation.TraceContext{})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	// The function runs while Update holds the only connection.
+	_, err := s.Update(ctx, c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
+		start := time.Now()
+		_, err := impatient.Get(ctx, c.ID)
+		expectUnavailable(t, "Get", err)
+		if waited := time.Since(start); waited < shortWait {
+			t.Errorf("Get gave up after %v, want it to wait for %v", waited, shortWait)
+		}
+		return company.Company{}, company.Event{}, false, nil
+	})
+	if err != nil {
+		t.Errorf("Update = %v", err)
+	}
+	expectStored(t, s, c)
+}
+
+func TestCallerGivesUp(t *testing.T) {
+	t.Parallel()
+	cfg := newDatabase(t, migratedDB)
+	s := newStore(t, cfg)
+	c := create(t, s, "Acme")
+	next := build(t, c.ID, "Umbrella", 2)
+	conn, observer := connect(t, cfg), connect(t, cfg)
+	unlock := lockRow(t, conn, c.ID)
+
+	waiting := func() int {
+		return queryInt(t, observer,
+			"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+	}
+	waitUntil := func(want int) {
+		for deadline := time.Now().Add(5 * time.Second); waiting() != want; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d queries wait for the lock, want %d", waiting(), want)
+			}
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Update(ctx, c.ID, changeTo(next, event(company.Updated, next)))
+		result <- err
+	}()
+	waitUntil(1)
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) || errors.Is(err, company.ErrUnavailable) {
+		t.Errorf("Update = %v, want only context.Canceled", err)
+	}
+	waitUntil(0) // the server has stopped the query too
+
+	ctx, cancel = context.WithTimeout(t.Context(), shortWait)
+	defer cancel()
+	_, err := s.Update(ctx, c.ID, changeTo(next, event(company.Updated, next)))
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, company.ErrUnavailable) {
+		t.Errorf("Update = %v, want only context.DeadlineExceeded", err)
+	}
+
+	unlock()
+	expectStored(t, s, c)
+}
+
+// The server ends the connection after the lock is taken and before anything
+// is written.
+func TestConnectionLostDuringTransaction(t *testing.T) {
+	t.Parallel()
+	cfg := newDatabase(t, migratedDB)
+	s := newStore(t, cfg)
+	c := create(t, s, "Acme")
+	next := build(t, c.ID, "Umbrella", 2)
+	admin := connect(t, cfg)
+
+	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
+		n := queryInt(t, admin, `
+			SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid()`)
+		if n != 1 {
+			t.Errorf("ended %d connections, want 1", n)
+		}
+		return next, event(company.Updated, next), true, nil
+	})
+	expectUnavailable(t, "Update", err)
+	expectStored(t, s, c) // the pool has replaced the lost connection
+	if n := countEvents(t, admin); n != 1 {
+		t.Errorf("the outbox has %d events, want 1", n)
+	}
+}
+
+// If the connection breaks during a commit, the caller cannot know whether the
+// change was stored. So the company and its event must be stored together or not
+// at all, and it must be safe to send the same request again.
+func TestConnectionLostDuringCommit(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name       string
+		committed  bool // the server gets the commit, but its answer is lost
+		wantEvents int
+		wantRetry  error
+	}{
+		{name: "before the server gets it", committed: false, wantEvents: 0, wantRetry: nil},
+		{name: "before the answer arrives", committed: true, wantEvents: 1, wantRetry: company.ErrNameTaken},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := newDatabase(t, migratedDB)
+			healthy := newStore(t, cfg)
+			poolConfig := healthy.pool.Config()
+			poolConfig.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+				return &brokenCommit{Conn: conn, sendCommit: tt.committed}, err
+			}
+			pool, err := pgxpool.NewWithConfig(t.Context(), poolConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closePool(t, pool)
+			broken := NewStore(pool, cfg.AcquireTimeout, propagation.TraceContext{})
+
+			c := build(t, uuid.NewV7(), "Acme", 1)
+			expectUnavailable(t, "Create", broken.Create(t.Context(), c, event(company.Created, c)))
+			if n := countEvents(t, connect(t, cfg)); n != tt.wantEvents {
+				t.Errorf("the outbox has %d events, want %d", n, tt.wantEvents)
+			}
+			if _, err := healthy.Get(t.Context(), c.ID); (err == nil) != tt.committed {
+				t.Errorf("Get = %v; want the company to be stored: %t", err, tt.committed)
+			}
+			again := build(t, uuid.NewV7(), "Acme", 1)
+			if err := healthy.Create(t.Context(), again, event(company.Created, again)); !errors.Is(err, tt.wantRetry) {
+				t.Errorf("second Create = %v, want %v", err, tt.wantRetry)
+			}
+		})
+	}
+}
+
+// brokenCommit is a connection that breaks during a commit: when the client
+// sends it, or when the server answers it.
+type brokenCommit struct {
+	net.Conn
+	sendCommit bool
+	committing atomic.Bool
+}
+
+func (c *brokenCommit) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte("commit")) {
+		c.committing.Store(true)
+		if !c.sendCommit {
+			return 0, errors.Join(net.ErrClosed, c.Close())
+		}
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *brokenCommit) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err == nil && c.committing.Load() {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return n, err
+}

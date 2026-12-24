@@ -28,6 +28,25 @@ func TestStoreContract(t *testing.T) {
 	})
 }
 
+// The server must know the limits, because it enforces them.
+func TestPoolSettings(t *testing.T) {
+	t.Parallel()
+	cfg := newDatabase(t, migratedDB)
+	cfg.LockTimeout, cfg.StatementTimeout, cfg.IdleInTransactionTimeout = 1500*time.Millisecond, 3*time.Second, 10*time.Second
+	pool := newStore(t, cfg).pool
+	for setting, want := range map[string]string{
+		"lock_timeout":                        "1500ms",
+		"statement_timeout":                   "3s",
+		"idle_in_transaction_session_timeout": "10s",
+		"application_name":                    "xmapi",
+	} {
+		var got string
+		if err := pool.QueryRow(t.Context(), "SELECT current_setting($1)", setting).Scan(&got); err != nil || got != want {
+			t.Errorf("%s = %q, %v; want %q", setting, got, err, want)
+		}
+	}
+}
+
 // updateFunc is the function that company.Store.Update runs under the lock.
 type updateFunc = func(company.Company) (company.Company, company.Event, bool, error)
 
