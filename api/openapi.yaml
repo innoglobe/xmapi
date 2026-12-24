@@ -1,0 +1,361 @@
+openapi: 3.1.0
+info:
+  title: Companies API
+  version: "1.0"
+  description: |
+    Create, read, change and delete companies.
+
+    Every change of a company also produces an event in Kafka (topic `xm.companies.v1`).
+
+    **Versions.** A company starts with version 1, and every change adds 1. The `ETag` header of a
+    response is the version. Send it back in `If-Match` to make sure that you do not overwrite a
+    change that you have not seen.
+
+    **Errors** have the format of RFC 9457, `application/problem+json`. The `traceId` helps to find
+    the request in the logs and traces.
+servers:
+  - url: http://localhost:8080
+    description: Local
+security: [] # there is no login yet
+tags:
+  - name: Companies
+    description: The companies and their changes
+
+paths:
+  /v1/companies:
+    post:
+      tags: [Companies]
+      operationId: createCompany
+      summary: Create a company
+      parameters:
+        - $ref: "#/components/parameters/RequestID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewCompany"
+      responses:
+        "201":
+          description: The new company
+          headers:
+            Location:
+              description: The path of the company
+              schema: { type: string, example: /v1/companies/0194f3c2-7a1e-7b3c-9a51-3f0c2d1e8b7a }
+            ETag:
+              $ref: "#/components/headers/ETag"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Company"
+        "400":
+          $ref: "#/components/responses/Malformed"
+        "409":
+          $ref: "#/components/responses/NameTaken"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/WrongMediaType"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/companies/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The ID of the company, in the usual form with dashes
+        schema: { type: string, format: uuid }
+      - $ref: "#/components/parameters/RequestID"
+    get:
+      tags: [Companies]
+      operationId: getCompany
+      summary: Read a company
+      parameters:
+        - name: If-None-Match
+          in: header
+          description: >-
+            Send the company only if it has none of these versions: a list of entity tags, or `*`
+          schema: { type: string, example: '"1"' }
+      responses:
+        "200":
+          description: The company
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Company"
+        "304":
+          description: The company still has a version in `If-None-Match`
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Cache-Control:
+              $ref: "#/components/headers/CacheControl"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+        "400":
+          $ref: "#/components/responses/Malformed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    patch:
+      tags: [Companies]
+      operationId: patchCompany
+      summary: Change some fields of a company
+      description: |
+        A JSON Merge Patch (RFC 7396): fields that are missing in the body stay as they are, and
+        `null` removes the description. A patch that changes nothing keeps the version and produces
+        no event.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: "#/components/schemas/CompanyPatch"
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompanyPatch"
+      responses:
+        "200":
+          description: The company after the change
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Company"
+        "400":
+          $ref: "#/components/responses/Malformed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/NameTaken"
+        "412":
+          $ref: "#/components/responses/VersionMismatch"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/WrongMediaType"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    delete:
+      tags: [Companies]
+      operationId: deleteCompany
+      summary: Delete a company
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: The company is deleted
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+        "400":
+          $ref: "#/components/responses/Malformed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "412":
+          $ref: "#/components/responses/VersionMismatch"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+components:
+  parameters:
+    RequestID:
+      name: X-Request-ID
+      in: header
+      description: >-
+        Your ID for this request. It is in the response and in the logs. Without a valid one, the
+        server creates it.
+      schema: { type: string, pattern: "^[A-Za-z0-9._-]{1,128}$" }
+    IfMatch:
+      name: If-Match
+      in: header
+      description: >-
+        Change the company only if it has one of these versions: a list of entity tags, or `*` for
+        any version
+      schema: { type: string, example: '"1"' }
+
+  headers:
+    ETag:
+      description: The version of the company, in quotes
+      schema: { type: string, pattern: '^"[1-9][0-9]*"$', example: '"1"' }
+    CacheControl:
+      description: The response may be stored, but it must be checked before it is used again
+      schema: { type: string, const: no-cache }
+    RequestID:
+      description: The ID of the request
+      schema: { type: string }
+
+  schemas:
+    Name:
+      type: string
+      minLength: 1
+      maxLength: 15
+      description: >-
+        Unique; upper and lower case make no difference. Spaces around it are removed. Control
+        characters and invisible characters are not allowed.
+      example: Acme
+    Description:
+      type: [string, "null"]
+      maxLength: 3000
+      description: An empty text means the same as `null`. Line breaks and tabs are allowed.
+      example: Widgets
+    Employees:
+      type: integer
+      format: int32
+      minimum: 0
+      maximum: 2147483647
+      description: Written without a decimal point and without an exponent
+      example: 42
+    Type:
+      type: string
+      enum: [Corporations, NonProfit, Cooperative, Sole Proprietorship]
+
+    NewCompany:
+      type: object
+      required: [name, employees, registered, type]
+      additionalProperties: false
+      properties:
+        name: { $ref: "#/components/schemas/Name" }
+        description: { $ref: "#/components/schemas/Description" }
+        employees: { $ref: "#/components/schemas/Employees" }
+        registered: { type: boolean }
+        type: { $ref: "#/components/schemas/Type" }
+      example: { name: Acme, description: Widgets, employees: 42, registered: true, type: Corporations }
+    CompanyPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { $ref: "#/components/schemas/Name" }
+        description: { $ref: "#/components/schemas/Description" }
+        employees: { $ref: "#/components/schemas/Employees" }
+        registered: { type: boolean }
+        type: { $ref: "#/components/schemas/Type" }
+      example: { description: null, employees: 43 }
+    Company:
+      type: object
+      required: [id, name, description, employees, registered, type, version, createdAt, updatedAt]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid, example: 0194f3c2-7a1e-7b3c-9a51-3f0c2d1e8b7a }
+        name: { $ref: "#/components/schemas/Name" }
+        description: { $ref: "#/components/schemas/Description" }
+        employees: { $ref: "#/components/schemas/Employees" }
+        registered: { type: boolean }
+        type: { $ref: "#/components/schemas/Type" }
+        version: { type: integer, format: int64, minimum: 1, example: 1 }
+        createdAt: { type: string, format: date-time, example: "2026-12-24T10:00:00Z" }
+        updatedAt: { type: string, format: date-time, example: "2026-12-24T10:00:00Z" }
+
+    Problem:
+      type: object
+      required: [type, title, status, detail, instance, traceId]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          format: uri
+          description: Says which problem it is; `about:blank` if the status says everything
+          examples: ["https://xmapi.dev/problems/validation"]
+        title: { type: string, examples: [Validation failed] }
+        status: { type: integer, examples: [422] }
+        detail: { type: string, examples: [1 field is invalid.] }
+        instance: { type: string, description: The path of the request, examples: [/v1/companies] }
+        traceId: { type: string, pattern: "^[0-9a-f]{32}$", examples: [4bf92f3577b34da6a3ce929d0e0e4736] }
+        errors:
+          type: array
+          description: The fields that are wrong
+          items:
+            type: object
+            required: [pointer, message]
+            additionalProperties: false
+            properties:
+              pointer: { type: string, description: A JSON pointer into the body, examples: [/name] }
+              message: { type: string, examples: [must be at most 15 characters] }
+
+  responses:
+    Malformed:
+      description: >-
+        The request cannot be understood: invalid JSON, a body that is not an object, a field that
+        is unknown or there twice, an invalid ID, or an invalid `If-Match` or `If-None-Match`
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    NotFound:
+      description: There is no company with this ID
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    NameTaken:
+      description: Another company has this name
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    VersionMismatch:
+      description: The company has none of the versions in `If-Match`, or it does not exist
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    TooLarge:
+      description: The body has more than 64 KiB
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    WrongMediaType:
+      description: The `Content-Type` is not supported
+      headers:
+        Accept-Patch:
+          description: The supported types, only after a PATCH
+          schema: { type: string }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Invalid:
+      description: >-
+        The body breaks a rule. `errors` lists all invalid fields; if a field has the wrong JSON type
+        or is set by the server, only that is reported.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    InternalError:
+      description: An error of the server. The `traceId` helps to find the reason.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unavailable:
+      description: The database is busy or cannot be reached. Try again later.
+      headers:
+        Retry-After:
+          description: How many seconds to wait
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
