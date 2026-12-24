@@ -106,7 +106,7 @@ func (r *Relay) Run(ctx context.Context) {
 		}
 		wait := retry.next()
 		r.logger.WarnContext(ctx, "relay cannot use the database",
-			slog.Any("error", err), slog.Duration("retry_in", wait))
+			slog.Any("error", err), retryIn(wait))
 		sleep(ctx, wait)
 	}
 }
@@ -183,7 +183,7 @@ func (r *Relay) lead(ctx, work context.Context, s Session) error {
 		wait := retry.next()
 		r.metrics.publishErrors.Add(ctx, int64(failed))
 		r.logger.WarnContext(ctx, "events could not be published",
-			slog.Int("failed", failed), slog.Any("error", cause), slog.Duration("retry_in", wait))
+			slog.Int("failed", failed), slog.Any("error", cause), retryIn(wait))
 		sleep(ctx, wait)
 	}
 	return nil
@@ -209,6 +209,11 @@ func split(msgs []Message, errs []error) (published []int64, failed int, cause e
 		}
 	}
 	return published, failed, cause
+}
+
+// retryIn is a log attribute. A slog.Duration would be a number of nanoseconds.
+func retryIn(wait time.Duration) slog.Attr {
+	return slog.String("retry_in", wait.Round(time.Millisecond).String())
 }
 
 // backoff makes each wait about twice as long as the one before.

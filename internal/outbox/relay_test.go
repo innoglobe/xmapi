@@ -1,10 +1,12 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"maps"
+	"regexp"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -285,6 +287,23 @@ func TestRelaySurvivesALongBrokerOutage(t *testing.T) {
 			t.Errorf("connected %d times, want the relay to keep its session", got.connects)
 		}
 		stop()
+	})
+}
+
+func TestLogSaysWhenTheRelayTriesAgain(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		db := &database{}
+		db.add(messages("a")...)
+		var logs bytes.Buffer
+		r := newRelay(t, db, publishFunc(func(context.Context, Message) error { return errors.New("no broker") }))
+		r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		stop := run(t, r)
+		synctest.Wait()
+		stop()
+		if !regexp.MustCompile(`"retry_in":"\d+ms"`).Match(logs.Bytes()) {
+			t.Errorf("the log has no readable time:\n%s", &logs)
+		}
 	})
 }
 
