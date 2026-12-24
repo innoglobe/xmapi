@@ -1,0 +1,107 @@
+// Package telemetry sets up tracing, metrics and logging.
+package telemetry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/innoglobe/xmapi/internal/config"
+)
+
+const serviceName = "xmapi"
+
+// Telemetry holds the OpenTelemetry providers. They are passed to the code
+// that needs them instead of being registered as OpenTelemetry globals, so
+// every dependency is visible and tests can run in parallel.
+type Telemetry struct {
+	tracerProvider *sdktrace.TracerProvider
+	meterProvider  *sdkmetric.MeterProvider
+	registry       *prometheus.Registry
+}
+
+// New creates the tracer and meter providers. It does not wait for the
+// collector: the exporter connects in the background.
+func New(ctx context.Context, cfg config.Telemetry, version string) (*Telemetry, error) {
+	res := resource.NewWithAttributes(semconv.SchemaURL,
+		semconv.ServiceName(serviceName),
+		semconv.ServiceVersion(version),
+		semconv.DeploymentEnvironmentNameKey.String(cfg.Environment),
+	)
+
+	registry := prometheus.NewRegistry()
+	err := errors.Join(
+		registry.Register(collectors.NewGoCollector()),
+		registry.Register(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("registering runtime collectors: %w", err)
+	}
+	promExporter, err := otelprom.New(otelprom.WithRegisterer(registry))
+	if err != nil {
+		return nil, fmt.Errorf("creating prometheus exporter: %w", err)
+	}
+
+	traceOpts := []sdktrace.TracerProviderOption{
+		sdktrace.WithResource(res),
+		// Follow the caller's sampling decision; the ratio is for new traces.
+		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRatio))),
+	}
+	if cfg.OTLPEndpoint != "" {
+		exporterOpts := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(cfg.OTLPEndpoint)}
+		if cfg.OTLPInsecure {
+			exporterOpts = append(exporterOpts, otlptracegrpc.WithInsecure())
+		}
+		traceExporter, err := otlptracegrpc.New(ctx, exporterOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("creating trace exporter: %w", err)
+		}
+		// The batcher's queue is bounded and drops spans when it is full, so a
+		// slow or missing collector never blocks a request.
+		traceOpts = append(traceOpts, sdktrace.WithBatcher(traceExporter))
+	}
+
+	return &Telemetry{
+		tracerProvider: sdktrace.NewTracerProvider(traceOpts...),
+		meterProvider:  sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(promExporter)),
+		registry:       registry,
+	}, nil
+}
+
+// TracerProvider creates the tracers of the service.
+func (t *Telemetry) TracerProvider() trace.TracerProvider { return t.tracerProvider }
+
+// MeterProvider creates the meters of the service.
+func (t *Telemetry) MeterProvider() metric.MeterProvider { return t.meterProvider }
+
+// Propagator reads and writes the W3C traceparent and tracestate headers.
+func (t *Telemetry) Propagator() propagation.TextMapPropagator { return propagation.TraceContext{} }
+
+// MetricsHandler serves all metrics in the Prometheus format.
+func (t *Telemetry) MetricsHandler(errorLog *log.Logger) http.Handler {
+	return promhttp.HandlerFor(t.registry, promhttp.HandlerOpts{ErrorLog: errorLog})
+}
+
+// Shutdown sends the remaining spans and stops the providers. It returns when
+// ctx ends, even if the collector does not answer.
+func (t *Telemetry) Shutdown(ctx context.Context) error {
+	if err := errors.Join(t.tracerProvider.Shutdown(ctx), t.meterProvider.Shutdown(ctx)); err != nil {
+		return fmt.Errorf("shutting down telemetry: %w", err)
+	}
+	return nil
+}
