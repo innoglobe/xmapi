@@ -18,7 +18,7 @@ import (
 
 // newOptions returns handler options that record spans in memory, and the
 // telemetry that collects the metrics.
-func newOptions(t *testing.T) (Options, *tracetest.SpanRecorder, *telemetry.Telemetry) {
+func newOptions(t testing.TB) (Options, *tracetest.SpanRecorder, *telemetry.Telemetry) {
 	t.Helper()
 	tel, err := telemetry.New(t.Context(), config.Telemetry{Environment: "test"}, "test")
 	if err != nil {
@@ -33,7 +33,7 @@ func newOptions(t *testing.T) (Options, *tracetest.SpanRecorder, *telemetry.Tele
 	}, spans, tel
 }
 
-func get(t *testing.T, h http.Handler, path string, header http.Header) *httptest.ResponseRecorder {
+func get(t testing.TB, h http.Handler, path string, header http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 	maps.Copy(req.Header, header)

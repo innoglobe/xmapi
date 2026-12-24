@@ -340,8 +340,15 @@ func TestServeWithoutDependencies(t *testing.T) {
 			logs := &syncBuffer{}
 			go func() { done <- Serve(ctx, tt.cfg, tt.parts, "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
 
-			adminURL := "http://" + waitForAdminAddr(t, logs)
+			apiAddr, adminAddr := waitForAddrs(t, logs)
+			adminURL := "http://" + adminAddr
 			waitForStatus(t, adminURL+"/readyz", http.StatusServiceUnavailable)
+			if tt.parts.API {
+				url := "http://" + apiAddr + "/v1/companies/00000000-0000-0000-0000-000000000001"
+				if got := get(t.Context(), url); got != http.StatusServiceUnavailable {
+					t.Errorf("reading a company = %d, want 503", got)
+				}
+			}
 			if got := get(t.Context(), adminURL+"/healthz"); got != http.StatusOK {
 				t.Errorf("/healthz = %d, want 200", got)
 			}
@@ -374,21 +381,22 @@ func waitForRelay(t *testing.T, logs *syncBuffer, want bool) {
 	}
 }
 
-// waitForAdminAddr reads the port that the system has chosen from the log.
-func waitForAdminAddr(t *testing.T, logs *syncBuffer) string {
+// waitForAddrs reads the ports that the system has chosen from the log.
+func waitForAddrs(t *testing.T, logs *syncBuffer) (api, admin string) {
 	t.Helper()
 	for deadline := time.Now().Add(testTimeout); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		for line := range strings.Lines(logs.String()) {
 			var record struct {
+				APIAddr   string `json:"api_addr"`
 				AdminAddr string `json:"admin_addr"`
 			}
 			if json.Unmarshal([]byte(line), &record) == nil && record.AdminAddr != "" {
-				return record.AdminAddr
+				return record.APIAddr, record.AdminAddr
 			}
 		}
 	}
-	t.Fatalf("the admin address is not in the log:\n%s", logs)
-	return ""
+	t.Fatalf("the addresses are not in the log:\n%s", logs)
+	return "", ""
 }
 
 func TestServePortInUse(t *testing.T) {

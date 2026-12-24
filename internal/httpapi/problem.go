@@ -1,15 +1,24 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json/v2"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/innoglobe/xmapi/internal/company"
 )
 
 // typePrefix makes the types of our own problems absolute URIs.
 const typePrefix = "https://xmapi.dev/problems/"
+
+// statusClientGone means that the client did not wait for the response. HTTP has
+// no status for it; nginx also uses this one.
+const statusClientGone = 499
 
 // problem is an error response in the format of RFC 9457. It is also an error,
 // so that the code that finds a problem in a request can return it.
@@ -58,6 +67,67 @@ func validationProblem(fields []fieldProblem) *problem {
 
 func internalProblem() *problem {
 	return plainProblem(http.StatusInternalServerError, "The request failed because of an internal error.")
+}
+
+// problemFor decides which response an error becomes. Errors that are not listed
+// are our own fault, and the client learns nothing about them.
+func problemFor(err error) *problem {
+	if p, ok := errors.AsType[*problem](err); ok {
+		return p
+	}
+	if invalid, ok := errors.AsType[*company.ValidationError](err); ok {
+		fields := make([]fieldProblem, len(invalid.Fields))
+		for i, f := range invalid.Fields {
+			fields[i] = fieldProblem{Pointer: "/" + f.Field, Message: f.Msg}
+		}
+		return validationProblem(fields)
+	}
+	switch {
+	case errors.Is(err, company.ErrNotFound):
+		return &problem{
+			Type: typePrefix + "company-not-found", Title: "Company not found", Status: http.StatusNotFound,
+			Detail: "There is no company with this ID.",
+		}
+	case errors.Is(err, company.ErrNameTaken):
+		return &problem{
+			Type: typePrefix + "name-taken", Title: "Name already taken", Status: http.StatusConflict,
+			Detail: "Another company has this name. Upper and lower case make no difference.",
+		}
+	case errors.Is(err, company.ErrVersionMismatch):
+		return &problem{
+			Type: typePrefix + "version-mismatch", Title: "Version mismatch", Status: http.StatusPreconditionFailed,
+			Detail: "The company does not have the version in If-Match. Read it again before you change it.",
+		}
+	case errors.Is(err, company.ErrUnavailable):
+		return &problem{
+			Type: typePrefix + "unavailable", Title: "Temporarily unavailable", Status: http.StatusServiceUnavailable,
+			Detail: "The request may succeed if you try again in a moment.",
+		}
+	default:
+		return internalProblem()
+	}
+}
+
+// writeError sends the response for an error, and logs the errors that somebody
+// should look at.
+func writeError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error) {
+	ctx := r.Context()
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		// Nobody will read this. It is for the access log and the metrics, where
+		// it should count neither as a success nor as a failure of ours.
+		w.WriteHeader(statusClientGone)
+		return
+	}
+	p := problemFor(err)
+	switch p.Status {
+	case http.StatusInternalServerError:
+		trace.SpanFromContext(ctx).RecordError(err)
+		logger.LogAttrs(ctx, slog.LevelError, "request failed", slog.Any("error", err), requestID(w))
+	case http.StatusServiceUnavailable:
+		w.Header().Set("Retry-After", "1")
+		logger.LogAttrs(ctx, slog.LevelWarn, "company store unavailable", slog.Any("error", err), requestID(w))
+	}
+	writeProblem(w, r, p)
 }
 
 // writeProblem sends p and adds what depends on the request.

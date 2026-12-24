@@ -56,14 +56,14 @@ test-integration: ## Run all tests, also those that need Docker
 	go test -race -tags integration ./...
 
 FUZZTIME ?= 20s
-FUZZ_TARGETS := FuzzNewName FuzzNewDescription FuzzDecodeFields
+FUZZ_TARGETS := FuzzNewName FuzzNewDescription FuzzDecodeFields FuzzHandlers
 
 .PHONY: fuzz $(FUZZ_TARGETS)
 fuzz: ## Fuzz the validation and the decoding, FUZZTIME=20s
 	@$(MAKE) --no-print-directory -j$(words $(FUZZ_TARGETS)) $(FUZZ_TARGETS)
 
 $(FUZZ_TARGETS):
-	go test -run '^$$' -fuzz '^$@$$' -fuzztime $(FUZZTIME) -parallel 4 ./$$(dirname $$(grep -rlw 'func $@' internal))
+	go test -run '^$$' -fuzz '^$@$$' -fuzztime $(FUZZTIME) -parallel 2 ./$$(dirname $$(grep -rlw 'func $@' internal))
 
 .PHONY: bench
 bench: ## Run the benchmarks

@@ -17,6 +17,7 @@ const maxBodySize = 64 << 10
 
 // Options holds what the public API handler depends on.
 type Options struct {
+	Companies      CompanyService
 	Logger         *slog.Logger
 	TracerProvider trace.TracerProvider
 	MeterProvider  metric.MeterProvider
@@ -25,7 +26,8 @@ type Options struct {
 
 // NewHandler returns the handler of the public API.
 func NewHandler(opts Options) http.Handler {
-	return withMiddleware(http.NewServeMux(), opts)
+	a := &api{companies: opts.Companies, logger: opts.Logger}
+	return withMiddleware(a.routes(), opts)
 }
 
 // withMiddleware adds everything that all requests have in common. The order
