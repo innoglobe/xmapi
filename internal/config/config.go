@@ -45,6 +45,7 @@ type HTTP struct {
 	WriteTimeout      time.Duration `koanf:"write_timeout"`
 	IdleTimeout       time.Duration `koanf:"idle_timeout"`
 	MaxHeaderBytes    int           `koanf:"max_header_bytes"`
+	MaxInFlight       int           `koanf:"max_in_flight"`
 }
 
 // Admin configures the internal server for health checks and metrics.
@@ -178,6 +179,7 @@ func (c Config) validate() error {
 		checkPositive("http.write_timeout", c.HTTP.WriteTimeout),
 		checkPositive("http.idle_timeout", c.HTTP.IdleTimeout),
 		checkPositive("http.max_header_bytes", c.HTTP.MaxHeaderBytes),
+		checkPositive("http.max_in_flight", c.HTTP.MaxInFlight),
 		checkAddr("admin.addr", c.Admin.Addr),
 		checkNotEmpty("auth.public_key_file", c.Auth.PublicKeyFile),
 		// The JWT library would not check an empty issuer at all.

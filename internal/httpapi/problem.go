@@ -127,7 +127,7 @@ func writeError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err
 		logger.LogAttrs(ctx, slog.LevelError, "request failed", slog.Any("error", err), requestID(w))
 	case http.StatusServiceUnavailable:
 		w.Header().Set("Retry-After", "1")
-		logger.LogAttrs(ctx, slog.LevelWarn, "company store unavailable", slog.Any("error", err), requestID(w))
+		logger.LogAttrs(ctx, slog.LevelWarn, "temporarily unavailable", slog.Any("error", err), requestID(w))
 	}
 	writeProblem(w, r, p)
 }

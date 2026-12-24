@@ -378,7 +378,7 @@ func TestServiceFails(t *testing.T) {
 				Type: typePrefix + "unavailable", Title: "Temporarily unavailable", Status: 503,
 				Detail: "The request may succeed if you try again in a moment.", Instance: path,
 			},
-			"1", "WARN", "company store unavailable", 0,
+			"1", "WARN", "temporarily unavailable", 0,
 		},
 		{
 			"unexpectedly", errors.New("secret reason"),

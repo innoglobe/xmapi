@@ -10,6 +10,7 @@ http: # public API
   write_timeout: 15s
   idle_timeout: 60s
   max_header_bytes: 16384
+  max_in_flight: 100 # requests that use the database at the same time; above database.max_conns a few can wait
 
 admin: # health, readiness and metrics; keep this port internal
   addr: ":9090"

@@ -204,3 +204,78 @@ func TestCompanyIsLocked(t *testing.T) {
 		t.Errorf("after the lock: %d, want 200", got)
 	}
 }
+
+// A short burst waits for a connection instead of being refused.
+func TestMoreRequestsThanConnections(t *testing.T) {
+	t.Parallel()
+	cfg := server.NewDatabase(t)
+	cfg.MaxConns = 2
+	h := newDatabaseAPI(t, cfg)
+	path := do(t, h, http.MethodPost, "/v1/companies", acme).Header().Get("Location")
+
+	const clients = 80 // the API allows 100
+	codes := make([]int, clients)
+	start := make(chan struct{})
+	var running sync.WaitGroup
+	for i := range clients {
+		running.Go(func() {
+			<-start
+			if i%2 == 0 {
+				codes[i] = do(t, h, http.MethodGet, path, "").Code
+			} else {
+				codes[i] = do(t, h, http.MethodPatch, path, fmt.Sprintf(`{"employees":%d}`, i)).Code
+			}
+		})
+	}
+	close(start)
+	running.Wait()
+	for i, code := range codes {
+		if code != 200 {
+			t.Errorf("request %d = %d, want 200", i, code)
+		}
+	}
+}
+
+// When everybody waits for the database, new requests must not wait as well.
+func TestDatabaseIsBusy(t *testing.T) {
+	t.Parallel()
+	cfg := server.NewDatabase(t)
+	cfg.LockTimeout, cfg.StatementTimeout = 30*time.Second, 30*time.Second
+	const slots = 3
+	opts := databaseOptions(t, cfg)
+	opts.Limits = newLimits(t, noLimits(), slots, opts.MeterProvider)
+	h := NewHandler(opts)
+	path := do(t, h, http.MethodPost, "/v1/companies", acme).Header().Get("Location")
+
+	conn := testenv.Connect(t, cfg)
+	testenv.Exec(t, conn, "BEGIN")
+	testenv.Exec(t, conn, "SELECT 1 FROM companies WHERE id = $1 FOR UPDATE", strings.TrimPrefix(path, "/v1/companies/"))
+	codes := make([]int, slots)
+	var waiting sync.WaitGroup
+	for i := range slots {
+		waiting.Go(func() { codes[i] = do(t, h, http.MethodPatch, path, fmt.Sprintf(`{"employees":%d}`, i)).Code })
+	}
+	for deadline := time.Now().Add(10 * time.Second); opts.Limits.inFlight.Count() < slots; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the requests did not start")
+		}
+	}
+
+	start := time.Now()
+	if got := do(t, h, http.MethodGet, path, "").Code; got != 503 {
+		t.Errorf("while the others wait = %d, want 503", got)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("the answer took %v, want it at once", took)
+	}
+	testenv.Exec(t, conn, "ROLLBACK")
+	waiting.Wait()
+	for i, code := range codes {
+		if code != 200 {
+			t.Errorf("waiting request %d = %d, want 200", i, code)
+		}
+	}
+	if got := do(t, h, http.MethodGet, path, "").Code; got != 200 {
+		t.Errorf("afterwards = %d, want 200", got)
+	}
+}

@@ -76,7 +76,7 @@ func Serve(ctx context.Context, cfg config.Config, parts Parts, version string, 
 		if tokens, err = auth.NewVerifier(cfg.Auth); err != nil {
 			return fmt.Errorf("setting up the login: %w", err)
 		}
-		if limits, err = httpapi.NewLimits(cfg.RateLimit, tel.MeterProvider()); err != nil {
+		if limits, err = httpapi.NewLimits(cfg.RateLimit, cfg.HTTP.MaxInFlight, tel.MeterProvider()); err != nil {
 			return fmt.Errorf("setting up the limits: %w", err)
 		}
 	}

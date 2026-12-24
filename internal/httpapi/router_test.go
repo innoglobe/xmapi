@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
@@ -26,8 +28,9 @@ func newOptions(t testing.TB) (Options, *tracetest.SpanRecorder, *telemetry.Tele
 	}
 	spans := tracetest.NewSpanRecorder()
 	return Options{
-		Tokens:         fakeTokens{},
-		Limits:         newLimits(t, noLimits(), tel),
+		Tokens: fakeTokens{},
+		// Tests that set their own limits want to see only the metrics of those.
+		Limits:         newLimits(t, noLimits(), 100, noop.NewMeterProvider()),
 		Logger:         slog.New(slog.DiscardHandler),
 		TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
 		MeterProvider:  tel.MeterProvider(),
@@ -41,9 +44,9 @@ func noLimits() config.RateLimit {
 	return config.RateLimit{IPRate: most, IPBurst: most, SubjectRate: most, SubjectBurst: most, MaxKeys: 10}
 }
 
-func newLimits(t testing.TB, cfg config.RateLimit, tel *telemetry.Telemetry) *Limits {
+func newLimits(t testing.TB, cfg config.RateLimit, maxInFlight int, mp metric.MeterProvider) *Limits {
 	t.Helper()
-	limits, err := NewLimits(cfg, tel.MeterProvider())
+	limits, err := NewLimits(cfg, maxInFlight, mp)
 	if err != nil {
 		t.Fatal(err)
 	}

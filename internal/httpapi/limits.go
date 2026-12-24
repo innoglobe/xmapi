@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,11 +20,12 @@ type Limits struct {
 	proxies  ratelimit.Proxies
 	clients  *ratelimit.Limiter[netip.Prefix] // for all requests
 	actors   *ratelimit.Limiter[string]       // for changes
+	inFlight *ratelimit.InFlight              // for calls of the service
 	rejected metric.Int64Counter
 }
 
 // NewLimits returns the limits of the API and registers their metrics.
-func NewLimits(cfg config.RateLimit, mp metric.MeterProvider) (*Limits, error) {
+func NewLimits(cfg config.RateLimit, maxInFlight int, mp metric.MeterProvider) (*Limits, error) {
 	proxies, err := cfg.Proxies()
 	if err != nil {
 		return nil, err
@@ -36,13 +38,20 @@ func NewLimits(cfg config.RateLimit, mp metric.MeterProvider) (*Limits, error) {
 	if err != nil {
 		return nil, err
 	}
+	inFlight := ratelimit.NewInFlight(maxInFlight)
 	meter := mp.Meter("github.com/innoglobe/xmapi/internal/httpapi")
-	rejected, err := meter.Int64Counter("http.server.rejected",
+	rejected, err1 := meter.Int64Counter("http.server.rejected",
 		metric.WithDescription("Requests that a limit has refused"))
-	if err != nil {
+	_, err2 := meter.Int64ObservableGauge("http.server.in_flight",
+		metric.WithDescription("Requests that are being worked on, without those that are still sent or read"),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(int64(inFlight.Count()))
+			return nil
+		}))
+	if err := errors.Join(err1, err2); err != nil {
 		return nil, fmt.Errorf("creating metrics: %w", err)
 	}
-	return &Limits{proxies: proxies, clients: clients, actors: actors, rejected: rejected}, nil
+	return &Limits{proxies: proxies, clients: clients, actors: actors, inFlight: inFlight, rejected: rejected}, nil
 }
 
 // limitClients refuses requests of a client that sends too many, before they

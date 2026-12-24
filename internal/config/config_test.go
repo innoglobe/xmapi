@@ -28,6 +28,7 @@ func TestLoadDefaultFile(t *testing.T) {
 			WriteTimeout:      15 * time.Second,
 			IdleTimeout:       time.Minute,
 			MaxHeaderBytes:    16 << 10,
+			MaxInFlight:       100,
 		},
 		Admin:     Admin{Addr: ":9090"},
 		Auth:      Auth{PublicKeyFile: "dev/public.pem", Issuer: "xmapi-dev", Audience: "xmapi"},
@@ -138,11 +139,12 @@ func TestLoadRejects(t *testing.T) {
 		{
 			"no requests at all",
 			[]string{
+				"XMAPI_HTTP__MAX_IN_FLIGHT=0",
 				"XMAPI_RATE_LIMIT__IP_RATE=0", "XMAPI_RATE_LIMIT__IP_BURST=0", "XMAPI_RATE_LIMIT__SUBJECT_RATE=0",
 				"XMAPI_RATE_LIMIT__SUBJECT_BURST=0", "XMAPI_RATE_LIMIT__MAX_KEYS=0",
 			},
 			[]string{
-				"rate_limit.ip_rate", "rate_limit.ip_burst", "rate_limit.subject_rate", "rate_limit.subject_burst",
+				"http.max_in_flight", "rate_limit.ip_rate", "rate_limit.ip_burst", "rate_limit.subject_rate", "rate_limit.subject_burst",
 				"rate_limit.max_keys",
 			},
 		},

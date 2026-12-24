@@ -415,7 +415,7 @@ components:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
     Unavailable:
-      description: The database is busy or cannot be reached. Try again later.
+      description: The service is busy, or the database cannot be reached. Try again later.
       headers:
         Retry-After:
           description: How many seconds to wait

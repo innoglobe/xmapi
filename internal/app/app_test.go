@@ -40,6 +40,7 @@ func testConfig(t *testing.T) config.Config {
 			WriteTimeout:      testTimeout,
 			IdleTimeout:       testTimeout,
 			MaxHeaderBytes:    16 << 10,
+			MaxInFlight:       10,
 		},
 		Admin:     config.Admin{Addr: "127.0.0.1:0"},
 		Auth:      config.Auth{PublicKeyFile: publicKey, Issuer: "test", Audience: "test"},

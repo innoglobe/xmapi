@@ -28,7 +28,12 @@ type Options struct {
 
 // NewHandler returns the handler of the public API.
 func NewHandler(opts Options) http.Handler {
-	a := &api{companies: opts.Companies, tokens: opts.Tokens, limits: opts.Limits, logger: opts.Logger}
+	a := &api{
+		companies: limitedService{next: opts.Companies, limits: opts.Limits},
+		tokens:    opts.Tokens,
+		limits:    opts.Limits,
+		logger:    opts.Logger,
+	}
 	return withMiddleware(a.routes(), opts)
 }
 
