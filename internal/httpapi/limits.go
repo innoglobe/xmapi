@@ -1,0 +1,75 @@
+package httpapi
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/netip"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/innoglobe/xmapi/internal/config"
+	"github.com/innoglobe/xmapi/internal/ratelimit"
+)
+
+// Limits protect the service from too many requests.
+type Limits struct {
+	proxies  ratelimit.Proxies
+	clients  *ratelimit.Limiter[netip.Prefix] // for all requests
+	actors   *ratelimit.Limiter[string]       // for changes
+	rejected metric.Int64Counter
+}
+
+// NewLimits returns the limits of the API and registers their metrics.
+func NewLimits(cfg config.RateLimit, mp metric.MeterProvider) (*Limits, error) {
+	proxies, err := cfg.Proxies()
+	if err != nil {
+		return nil, err
+	}
+	clients, err := ratelimit.NewLimiter[netip.Prefix](cfg.IPRate, cfg.IPBurst, cfg.MaxKeys)
+	if err != nil {
+		return nil, err
+	}
+	actors, err := ratelimit.NewLimiter[string](cfg.SubjectRate, cfg.SubjectBurst, cfg.MaxKeys)
+	if err != nil {
+		return nil, err
+	}
+	meter := mp.Meter("github.com/innoglobe/xmapi/internal/httpapi")
+	rejected, err := meter.Int64Counter("http.server.rejected",
+		metric.WithDescription("Requests that a limit has refused"))
+	if err != nil {
+		return nil, fmt.Errorf("creating metrics: %w", err)
+	}
+	return &Limits{proxies: proxies, clients: clients, actors: actors, rejected: rejected}, nil
+}
+
+// limitClients refuses requests of a client that sends too many, before they
+// cost anything.
+func limitClients(l *Limits, logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !l.clients.Allow(l.proxies.ClientKey(r)) {
+			l.count(r.Context(), "ip")
+			writeError(w, r, logger,
+				plainProblem(http.StatusTooManyRequests, "There are too many requests from your address."))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// checkActor refuses the changes of a caller that makes too many.
+func (l *Limits) checkActor(ctx context.Context, actor string) error {
+	if l.actors.Allow(actor) {
+		return nil
+	}
+	l.count(ctx, "subject")
+	return plainProblem(http.StatusTooManyRequests, "There are too many changes with your access token.")
+}
+
+// count adds a refused request to the metrics. They must not say whose it was:
+// every address and every user would become a time series of its own.
+func (l *Limits) count(ctx context.Context, limit string) {
+	l.rejected.Add(ctx, 1, metric.WithAttributes(attribute.String("limit", limit)))
+}

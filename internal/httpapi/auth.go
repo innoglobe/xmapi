@@ -44,6 +44,9 @@ func (a *api) withActor(
 			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+writeScope+`"`)
 			return plainProblem(http.StatusForbidden, "The access token does not have the scope "+writeScope+".")
 		}
+		if err := a.limits.checkActor(r.Context(), caller.Subject); err != nil {
+			return err
+		}
 		return h(w, r, caller.Subject)
 	}
 }

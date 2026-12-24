@@ -85,6 +85,10 @@ func TestEnsureKeysNeverReplacesAKey(t *testing.T) {
 	if _, err := os.Stat(private); err == nil {
 		t.Error("a private key was created")
 	}
+	// Two commands at the same time can both find no file.
+	if err := writeKey(public, "PUBLIC KEY", []byte("other"), 0o600); err == nil {
+		t.Error("a file was replaced")
+	}
 	if read(t, public) != before {
 		t.Error("the public key has changed")
 	}

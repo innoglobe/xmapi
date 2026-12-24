@@ -29,8 +29,9 @@ func TestLoadDefaultFile(t *testing.T) {
 			IdleTimeout:       time.Minute,
 			MaxHeaderBytes:    16 << 10,
 		},
-		Admin: Admin{Addr: ":9090"},
-		Auth:  Auth{PublicKeyFile: "dev/public.pem", Issuer: "xmapi-dev", Audience: "xmapi"},
+		Admin:     Admin{Addr: ":9090"},
+		Auth:      Auth{PublicKeyFile: "dev/public.pem", Issuer: "xmapi-dev", Audience: "xmapi"},
+		RateLimit: RateLimit{IPRate: 100, IPBurst: 200, SubjectRate: 50, SubjectBurst: 100, MaxKeys: 10_000},
 		Database: Database{
 			Host:                     "localhost",
 			Port:                     5432,
@@ -67,6 +68,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	got, err := Load(defaultFile, []string{
 		"XMAPI_HTTP__ADDR=127.0.0.1:18080",
 		"XMAPI_HTTP__MAX_HEADER_BYTES=1024",
+		"XMAPI_RATE_LIMIT__TRUSTED_PROXIES=10.0.0.0/8, fd00::/8",
 		"XMAPI_DATABASE__PASSWORD=12345",
 		"XMAPI_DATABASE__MAX_CONNS=5",
 		"XMAPI_KAFKA__BROKERS=one:9092,two:9092",
@@ -91,6 +93,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	}
 	want.HTTP.Addr = "127.0.0.1:18080"
 	want.HTTP.MaxHeaderBytes = 1024
+	want.RateLimit.TrustedProxies = "10.0.0.0/8, fd00::/8"
 	want.Database.Password = "12345"
 	want.Database.MaxConns = 5
 	want.Kafka = Kafka{
@@ -105,6 +108,10 @@ func TestLoadEnvOverrides(t *testing.T) {
 	want.Telemetry.SampleRatio = 0.25
 	if got != want {
 		t.Errorf("config =\n%+v, want\n%+v", got, want)
+	}
+	proxies, err := got.RateLimit.Proxies()
+	if err != nil || len(proxies) != 2 || proxies[0].String() != "10.0.0.0/8" || proxies[1].String() != "fd00::/8" {
+		t.Errorf("proxies = %v, %v", proxies, err)
 	}
 }
 
@@ -128,6 +135,19 @@ func TestLoadRejects(t *testing.T) {
 			[]string{"XMAPI_AUTH__PUBLIC_KEY_FILE=", "XMAPI_AUTH__ISSUER=", "XMAPI_AUTH__AUDIENCE="},
 			[]string{"auth.public_key_file", "auth.issuer", "auth.audience"},
 		},
+		{
+			"no requests at all",
+			[]string{
+				"XMAPI_RATE_LIMIT__IP_RATE=0", "XMAPI_RATE_LIMIT__IP_BURST=0", "XMAPI_RATE_LIMIT__SUBJECT_RATE=0",
+				"XMAPI_RATE_LIMIT__SUBJECT_BURST=0", "XMAPI_RATE_LIMIT__MAX_KEYS=0",
+			},
+			[]string{
+				"rate_limit.ip_rate", "rate_limit.ip_burst", "rate_limit.subject_rate", "rate_limit.subject_burst",
+				"rate_limit.max_keys",
+			},
+		},
+		{"proxy without a network", []string{"XMAPI_RATE_LIMIT__TRUSTED_PROXIES=10.0.0.1"}, []string{"rate_limit.trusted_proxies"}},
+		{"one bad proxy", []string{"XMAPI_RATE_LIMIT__TRUSTED_PROXIES=10.0.0.0/8,"}, []string{"rate_limit.trusted_proxies"}},
 		{"no database host", []string{"XMAPI_DATABASE__HOST="}, []string{"database.host"}},
 		{"database port 0", []string{"XMAPI_DATABASE__PORT=0"}, []string{"database.port"}},
 		{"sslmode that may skip TLS", []string{"XMAPI_DATABASE__SSLMODE=prefer"}, []string{"database.sslmode"}},

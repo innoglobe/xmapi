@@ -19,6 +19,7 @@ const maxBodySize = 64 << 10
 type Options struct {
 	Companies      CompanyService
 	Tokens         TokenVerifier
+	Limits         *Limits
 	Logger         *slog.Logger
 	TracerProvider trace.TracerProvider
 	MeterProvider  metric.MeterProvider
@@ -27,7 +28,7 @@ type Options struct {
 
 // NewHandler returns the handler of the public API.
 func NewHandler(opts Options) http.Handler {
-	a := &api{companies: opts.Companies, tokens: opts.Tokens, logger: opts.Logger}
+	a := &api{companies: opts.Companies, tokens: opts.Tokens, limits: opts.Limits, logger: opts.Logger}
 	return withMiddleware(a.routes(), opts)
 }
 
@@ -40,6 +41,7 @@ func withMiddleware(mux *http.ServeMux, opts Options) http.Handler {
 	// everything that copies the request.
 	h := otelhttp.RouteMiddleware(withRouterProblems(mux))
 	h = http.MaxBytesHandler(h, maxBodySize)
+	h = limitClients(opts.Limits, opts.Logger, h)
 	h = recoverPanics(opts.Logger, h)
 	h = logAccess(opts.Logger, h)
 	h = withRequestID(h)

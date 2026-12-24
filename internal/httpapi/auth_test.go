@@ -17,13 +17,15 @@ import (
 
 const testActor = "user-1"
 
-// fakeTokens knows two tokens of the same user.
+// fakeTokens knows two tokens of one user and one of another.
 type fakeTokens struct{}
 
 func (fakeTokens) Verify(token string) (auth.Caller, error) {
 	switch token {
 	case "write-token":
 		return auth.Caller{Subject: testActor, Scopes: []string{"openid", "companies:write"}}, nil
+	case "other-token":
+		return auth.Caller{Subject: "user-2", Scopes: []string{"companies:write"}}, nil
 	case "read-token":
 		return auth.Caller{Subject: testActor, Scopes: []string{"openid"}}, nil
 	default:
@@ -69,6 +71,7 @@ func TestChangesNeedAToken(t *testing.T) {
 		// Without a token the answer must not depend on anything else.
 		{http.MethodPost, "/v1/companies", `null`},
 		{http.MethodPatch, "/v1/companies/" + noID, `{}`},
+		{http.MethodPatch, "/v1/companies/1", `{}`},
 		{http.MethodDelete, "/v1/companies/1", ""},
 	}
 	for _, login := range logins {

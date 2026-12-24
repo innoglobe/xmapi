@@ -120,6 +120,8 @@ func writeError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err
 	}
 	p := problemFor(err)
 	switch p.Status {
+	case http.StatusTooManyRequests:
+		w.Header().Set("Retry-After", "1") // at least one request per second is allowed
 	case http.StatusInternalServerError:
 		trace.SpanFromContext(ctx).RecordError(err)
 		logger.LogAttrs(ctx, slog.LevelError, "request failed", slog.Any("error", err), requestID(w))

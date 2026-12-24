@@ -71,9 +71,13 @@ func Serve(ctx context.Context, cfg config.Config, parts Parts, version string, 
 	}
 
 	var tokens *auth.Verifier
+	var limits *httpapi.Limits
 	if parts.API {
 		if tokens, err = auth.NewVerifier(cfg.Auth); err != nil {
 			return fmt.Errorf("setting up the login: %w", err)
+		}
+		if limits, err = httpapi.NewLimits(cfg.RateLimit, tel.MeterProvider()); err != nil {
+			return fmt.Errorf("setting up the limits: %w", err)
 		}
 	}
 
@@ -93,6 +97,7 @@ func Serve(ctx context.Context, cfg config.Config, parts Parts, version string, 
 		s.api = httpapi.NewHandler(httpapi.Options{
 			Companies:      company.NewService(store, time.Now, uuid.NewV7),
 			Tokens:         tokens,
+			Limits:         limits,
 			Logger:         logger,
 			TracerProvider: tel.TracerProvider(),
 			MeterProvider:  tel.MeterProvider(),

@@ -41,8 +41,9 @@ func testConfig(t *testing.T) config.Config {
 			IdleTimeout:       testTimeout,
 			MaxHeaderBytes:    16 << 10,
 		},
-		Admin: config.Admin{Addr: "127.0.0.1:0"},
-		Auth:  config.Auth{PublicKeyFile: publicKey, Issuer: "test", Audience: "test"},
+		Admin:     config.Admin{Addr: "127.0.0.1:0"},
+		Auth:      config.Auth{PublicKeyFile: publicKey, Issuer: "test", Audience: "test"},
+		RateLimit: config.RateLimit{IPRate: 100, IPBurst: 100, SubjectRate: 100, SubjectBurst: 100, MaxKeys: 10},
 		// Nobody listens on this port.
 		Database: config.Database{
 			Host: "127.0.0.1", Port: 1, Name: "xmapi", User: "xmapi", SSLMode: "disable", MaxConns: 2,

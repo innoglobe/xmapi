@@ -19,6 +19,14 @@ auth: # which tokens may change companies
   issuer: xmapi-dev # must be the "iss" of the token
   audience: xmapi # must be in the "aud" of the token
 
+rate_limit: # per instance of the API; rates are requests per second, a burst can come at once
+  ip_rate: 100 # all requests of one client address (IPv6: of one /64 network)
+  ip_burst: 200
+  subject_rate: 50 # changes of one user, the "sub" of the token
+  subject_burst: 100
+  max_keys: 10000 # how many addresses and how many users to remember
+  trusted_proxies: "" # networks whose X-Forwarded-For is believed, such as 10.0.0.0/8,fd00::/8
+
 database: # PostgreSQL; the password comes only from XMAPI_DATABASE__PASSWORD
   host: localhost
   port: 5432

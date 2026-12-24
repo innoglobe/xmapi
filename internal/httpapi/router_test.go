@@ -27,11 +27,27 @@ func newOptions(t testing.TB) (Options, *tracetest.SpanRecorder, *telemetry.Tele
 	spans := tracetest.NewSpanRecorder()
 	return Options{
 		Tokens:         fakeTokens{},
+		Limits:         newLimits(t, noLimits(), tel),
 		Logger:         slog.New(slog.DiscardHandler),
 		TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)),
 		MeterProvider:  tel.MeterProvider(),
 		Propagator:     tel.Propagator(),
 	}, spans, tel
+}
+
+// noLimits returns limits that no test reaches by accident.
+func noLimits() config.RateLimit {
+	const most = 1_000_000
+	return config.RateLimit{IPRate: most, IPBurst: most, SubjectRate: most, SubjectBurst: most, MaxKeys: 10}
+}
+
+func newLimits(t testing.TB, cfg config.RateLimit, tel *telemetry.Telemetry) *Limits {
+	t.Helper()
+	limits, err := NewLimits(cfg, tel.MeterProvider())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return limits
 }
 
 func get(t testing.TB, h http.Handler, path string, header http.Header) *httptest.ResponseRecorder {

@@ -68,6 +68,8 @@ paths:
           $ref: "#/components/responses/WrongMediaType"
         "422":
           $ref: "#/components/responses/Invalid"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
@@ -118,6 +120,8 @@ paths:
           $ref: "#/components/responses/Malformed"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
@@ -172,6 +176,8 @@ paths:
           $ref: "#/components/responses/WrongMediaType"
         "422":
           $ref: "#/components/responses/Invalid"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
@@ -199,6 +205,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "412":
           $ref: "#/components/responses/VersionMismatch"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
@@ -387,6 +395,17 @@ components:
       description: >-
         The body breaks a rule. `errors` lists all invalid fields; if a field has the wrong JSON type
         or is set by the server, only that is reported.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    TooManyRequests:
+      description: >-
+        There are too many requests from this address, or too many changes by this user. Try again
+        later.
+      headers:
+        Retry-After:
+          description: How many seconds to wait
+          schema: { type: integer }
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

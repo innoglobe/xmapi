@@ -29,6 +29,7 @@ const (
 type api struct {
 	companies CompanyService
 	tokens    TokenVerifier
+	limits    *Limits
 	logger    *slog.Logger
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ type Config struct {
 	HTTP      HTTP      `koanf:"http"`
 	Admin     Admin     `koanf:"admin"`
 	Auth      Auth      `koanf:"auth"`
+	RateLimit RateLimit `koanf:"rate_limit"`
 	Database  Database  `koanf:"database"`
 	Kafka     Kafka     `koanf:"kafka"`
 	Relay     Relay     `koanf:"relay"`
@@ -55,6 +57,17 @@ type Auth struct {
 	PublicKeyFile string `koanf:"public_key_file"` // PEM, P-256
 	Issuer        string `koanf:"issuer"`
 	Audience      string `koanf:"audience"`
+}
+
+// RateLimit bounds what a single client can send to one instance of the API. The
+// rates are requests per second.
+type RateLimit struct {
+	IPRate         int    `koanf:"ip_rate"`
+	IPBurst        int    `koanf:"ip_burst"`
+	SubjectRate    int    `koanf:"subject_rate"`
+	SubjectBurst   int    `koanf:"subject_burst"`
+	MaxKeys        int    `koanf:"max_keys"`
+	TrustedProxies string `koanf:"trusted_proxies"` // see Proxies
 }
 
 // Database configures the connections to PostgreSQL.
@@ -170,6 +183,7 @@ func (c Config) validate() error {
 		// The JWT library would not check an empty issuer at all.
 		checkNotEmpty("auth.issuer", c.Auth.Issuer),
 		checkNotEmpty("auth.audience", c.Auth.Audience),
+		c.RateLimit.validate(),
 		c.Database.validate(),
 		c.Kafka.validate(),
 		checkPositive("relay.batch_size", c.Relay.BatchSize),
@@ -185,6 +199,34 @@ func (c Config) validate() error {
 		check(c.Telemetry.SampleRatio >= 0 && c.Telemetry.SampleRatio <= 1,
 			"telemetry.sample_ratio", "must be between 0 and 1"),
 	)
+}
+
+func (r RateLimit) validate() error {
+	_, err := r.Proxies()
+	return errors.Join(
+		checkPositive("rate_limit.ip_rate", r.IPRate),
+		checkPositive("rate_limit.ip_burst", r.IPBurst),
+		checkPositive("rate_limit.subject_rate", r.SubjectRate),
+		checkPositive("rate_limit.subject_burst", r.SubjectBurst),
+		checkPositive("rate_limit.max_keys", r.MaxKeys),
+		err,
+	)
+}
+
+// Proxies returns the networks in TrustedProxies.
+func (r RateLimit) Proxies() ([]netip.Prefix, error) {
+	if r.TrustedProxies == "" {
+		return nil, nil
+	}
+	var networks []netip.Prefix
+	for s := range strings.SplitSeq(r.TrustedProxies, ",") {
+		network, err := netip.ParsePrefix(strings.TrimSpace(s))
+		if err != nil {
+			return nil, errors.New("rate_limit.trusted_proxies: must be networks such as 10.0.0.0/8, separated by commas")
+		}
+		networks = append(networks, network)
+	}
+	return networks, nil
 }
 
 func (d Database) validate() error {
