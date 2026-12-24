@@ -24,12 +24,16 @@ const usage = `Usage: xmapi <command> [flags]
 
 Commands:
   serve        Run the API
+  relay        Send the waiting events to Kafka
   migrate up   Create or update the database tables
   healthcheck  Exit with 0 if the local service is alive
   help         Show this help
 
-Flags of serve, migrate up and healthcheck:
+Flags of serve, relay, migrate up and healthcheck:
   --config     Path of the config file (default "config.yaml")
+
+Flags of serve:
+  --with-relay Also run the relay in the same process, for local use
 `
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -52,9 +56,17 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	}
 
 	name, args := args[0], args[1:]
+	var parts app.Parts // what serve and relay run
+	serve := func(ctx context.Context, cfg config.Config, stdout io.Writer) error {
+		return app.Serve(ctx, cfg, parts, version, telemetry.NewLogger(stdout, cfg.Log.Level))
+	}
 	var command func(context.Context, config.Config, io.Writer) error
 	switch name {
 	case "serve":
+		parts.API = true
+		command = serve
+	case "relay":
+		parts.Relay = true
 		command = serve
 	case "migrate":
 		if len(args) == 0 || args[0] != "up" {
@@ -76,6 +88,9 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configPath := flags.String("config", "config.yaml", "path of the config file")
+	if name == "serve" {
+		flags.BoolVar(&parts.Relay, "with-relay", false, "also run the relay in this process")
+	}
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return 0
 	} else if err != nil {
@@ -95,10 +110,6 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		return 1
 	}
 	return 0
-}
-
-func serve(ctx context.Context, cfg config.Config, stdout io.Writer) error {
-	return app.Serve(ctx, cfg, version, telemetry.NewLogger(stdout, cfg.Log.Level))
 }
 
 func migrate(ctx context.Context, cfg config.Config, stdout io.Writer) error {

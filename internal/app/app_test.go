@@ -21,6 +21,8 @@ import (
 
 const testTimeout = 5 * time.Second
 
+var everything = Parts{API: true, Relay: true} //nolint:gochecknoglobals // a constant in all but name
+
 func testConfig() config.Config {
 	return config.Config{
 		HTTP: config.HTTP{
@@ -36,7 +38,11 @@ func testConfig() config.Config {
 		Database: config.Database{
 			Host: "127.0.0.1", Port: 1, Name: "xmapi", User: "xmapi", SSLMode: "disable", MaxConns: 2,
 		},
-		Shutdown:  config.Shutdown{HTTPTimeout: testTimeout, TelemetryTimeout: time.Second},
+		Kafka: config.Kafka{Brokers: "127.0.0.1:1", ProduceTimeout: testTimeout},
+		Relay: config.Relay{BatchSize: 1, PollInterval: time.Second, Retention: time.Hour},
+		Shutdown: config.Shutdown{
+			HTTPTimeout: testTimeout, RelayTimeout: time.Second, TelemetryTimeout: time.Second,
+		},
 		Telemetry: config.Telemetry{Environment: "test"},
 	}
 }
@@ -64,6 +70,11 @@ func (d *fakeDatabase) Close() { d.closed.Store(true) }
 
 func start(t *testing.T, cfg config.Config, api http.HandlerFunc) running {
 	t.Helper()
+	return startWithRelay(t, cfg, api, nil)
+}
+
+func startWithRelay(t *testing.T, cfg config.Config, api http.HandlerFunc, relay func(context.Context)) running {
+	t.Helper()
 	tel, err := telemetry.New(t.Context(), cfg.Telemetry, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +88,7 @@ func start(t *testing.T, cfg config.Config, api http.HandlerFunc) running {
 		api:           api,
 		apiListener:   listen(t),
 		adminListener: listen(t),
+		relay:         relay,
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	t.Cleanup(stop)
@@ -169,6 +181,46 @@ func TestShutdownWaitsForRequests(t *testing.T) {
 	}
 }
 
+// The last requests may still create events, and the relay needs the database.
+func TestRelayStopsBetweenAPIAndDatabase(t *testing.T) {
+	t.Parallel()
+	requestStarted, releaseRequest := make(chan struct{}), make(chan struct{})
+	relayStopping, releaseRelay := make(chan struct{}), make(chan struct{})
+	svc := startWithRelay(t, testConfig(),
+		func(http.ResponseWriter, *http.Request) {
+			close(requestStarted)
+			<-releaseRequest
+		},
+		func(ctx context.Context) {
+			<-ctx.Done()
+			close(relayStopping)
+			<-releaseRelay
+		})
+	go get(t.Context(), svc.apiURL)
+	receive(t, requestStarted, "the request")
+
+	svc.stop()
+	waitForStatus(t, svc.adminURL+"/readyz", http.StatusServiceUnavailable)
+	select {
+	case <-relayStopping:
+		t.Error("the relay was stopped while a request was in progress")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(releaseRequest)
+	receive(t, relayStopping, "the relay to be stopped")
+	time.Sleep(50 * time.Millisecond)
+	if svc.db.closed.Load() {
+		t.Error("the database was closed while the relay was still working")
+	}
+	close(releaseRelay)
+	if err := receive(t, svc.done, "the shutdown"); err != nil {
+		t.Errorf("run = %v, want nil", err)
+	}
+	if !svc.db.closed.Load() {
+		t.Error("the database was not closed")
+	}
+}
+
 func TestReadinessFollowsTheDatabase(t *testing.T) {
 	t.Parallel()
 	svc := start(t, testConfig(), nil)
@@ -254,7 +306,7 @@ func TestServe(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	logs := &syncBuffer{}
-	go func() { done <- Serve(ctx, testConfig(), "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
+	go func() { done <- Serve(ctx, testConfig(), everything, "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
 	cancel()
 	// Cancelling this early may also stop the start itself, which is fine.
 	if err := receive(t, done, "Serve"); err != nil && !errors.Is(err, context.Canceled) {
@@ -262,22 +314,63 @@ func TestServe(t *testing.T) {
 	}
 }
 
-func TestServeWithoutDatabase(t *testing.T) {
+// Without a database and Kafka the service still starts, is not ready, and
+// stops in time.
+func TestServeWithoutDependencies(t *testing.T) {
 	t.Parallel()
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	done := make(chan error, 1)
-	logs := &syncBuffer{}
-	go func() { done <- Serve(ctx, testConfig(), "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
-
-	adminURL := "http://" + waitForAdminAddr(t, logs)
-	waitForStatus(t, adminURL+"/readyz", http.StatusServiceUnavailable)
-	if got := get(t.Context(), adminURL+"/healthz"); got != http.StatusOK {
-		t.Errorf("/healthz = %d, want 200", got)
+	taken := listen(t)
+	defer taken.Close()
+	onlyRelay := testConfig()
+	onlyRelay.HTTP.Addr = taken.Addr().String() // fails the start if the API is opened
+	tests := []struct {
+		name  string
+		cfg   config.Config
+		parts Parts
+	}{
+		{"api", testConfig(), Parts{API: true}},
+		{"relay", onlyRelay, Parts{Relay: true}},
+		{"both", testConfig(), everything},
 	}
-	stop()
-	if err := receive(t, done, "Serve"); err != nil {
-		t.Errorf("Serve = %v, want nil", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			done := make(chan error, 1)
+			logs := &syncBuffer{}
+			go func() { done <- Serve(ctx, tt.cfg, tt.parts, "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
+
+			adminURL := "http://" + waitForAdminAddr(t, logs)
+			waitForStatus(t, adminURL+"/readyz", http.StatusServiceUnavailable)
+			if got := get(t.Context(), adminURL+"/healthz"); got != http.StatusOK {
+				t.Errorf("/healthz = %d, want 200", got)
+			}
+			waitForRelay(t, logs, tt.parts.Relay)
+			stop()
+			if err := receive(t, done, "Serve"); err != nil {
+				t.Errorf("Serve = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// waitForRelay checks whether a relay is running, by its complaint about the
+// missing database.
+func waitForRelay(t *testing.T, logs *syncBuffer, want bool) {
+	t.Helper()
+	const complaint = "relay cannot use the database"
+	if !want {
+		time.Sleep(50 * time.Millisecond)
+		if strings.Contains(logs.String(), complaint) {
+			t.Error("a relay is running")
+		}
+		return
+	}
+	for deadline := time.Now().Add(testTimeout); !strings.Contains(logs.String(), complaint); {
+		if time.Now().After(deadline) {
+			t.Fatalf("no relay is running:\n%s", logs)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -309,10 +402,20 @@ func TestServePortInUse(t *testing.T) {
 		} else {
 			cfg.Admin.Addr = taken.Addr().String()
 		}
-		err := Serve(t.Context(), cfg, "v1", slog.New(slog.DiscardHandler))
+		err := Serve(t.Context(), cfg, everything, "v1", slog.New(slog.DiscardHandler))
 		if err == nil || !strings.Contains(err.Error(), server+" server") {
 			t.Errorf("%s port in use: error = %v", server, err)
 		}
+	}
+}
+
+func TestServeWithBadBrokers(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.Kafka.Brokers = "host:port"
+	err := Serve(t.Context(), cfg, everything, "v1", slog.New(slog.DiscardHandler))
+	if err == nil || !strings.Contains(err.Error(), "setting up the relay") {
+		t.Errorf("Serve = %v, want an error about the relay", err)
 	}
 }
 

@@ -26,6 +26,11 @@ func TestRun(t *testing.T) {
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "Usage: xmapi"},
 		{name: "unknown flag", args: []string{"serve", "--nope"}, wantCode: 2, wantStderr: "nope"},
 		{name: "extra argument", args: []string{"serve", "now"}, wantCode: 2, wantStderr: `unexpected argument "now"`},
+		{name: "flag of another command", args: []string{"relay", "--with-relay"}, wantCode: 2, wantStderr: "with-relay"},
+		{
+			name: "relay", args: []string{"relay", configFlag},
+			environ: []string{"XMAPI_KAFKA__BROKERS=nope"}, wantCode: 1, wantStderr: "xmapi relay: ",
+		},
 		{name: "migrate without a direction", args: []string{"migrate"}, wantCode: 2, wantStderr: "xmapi migrate up"},
 		{name: "migrate down", args: []string{"migrate", "down"}, wantCode: 2, wantStderr: "xmapi migrate up"},
 		{

@@ -36,8 +36,8 @@ migrate: ## Create or update the tables of the local database
 	go run ./cmd/xmapi migrate up
 
 .PHONY: run
-run: ## Run the API with ./config.yaml
-	go run ./cmd/xmapi serve
+run: ## Run the API and the relay with ./config.yaml
+	go run ./cmd/xmapi serve --with-relay
 
 .PHONY: fmt
 fmt: $(GOLANGCI) ## Format the code
