@@ -3,11 +3,16 @@ package httpapi
 import (
 	"encoding/json/v2"
 	"net/http"
+	"strconv"
 
 	"go.opentelemetry.io/otel/trace"
 )
 
-// problem is an error response in the format of RFC 9457.
+// typePrefix makes the types of our own problems absolute URIs.
+const typePrefix = "https://xmapi.dev/problems/"
+
+// problem is an error response in the format of RFC 9457. It is also an error,
+// so that the code that finds a problem in a request can return it.
 type problem struct {
 	Type     string         `json:"type"`
 	Title    string         `json:"title"`
@@ -24,9 +29,31 @@ type fieldProblem struct {
 	Message string `json:"message"`
 }
 
+func (p *problem) Error() string { return p.Detail }
+
 // plainProblem is a problem whose status already says everything.
 func plainProblem(status int, detail string) *problem {
 	return &problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Detail: detail}
+}
+
+// malformedProblem is about a request that cannot be understood.
+func malformedProblem(detail string, fields ...fieldProblem) *problem {
+	return &problem{
+		Type: typePrefix + "malformed-request", Title: "Malformed request", Status: http.StatusBadRequest,
+		Detail: detail, Errors: fields,
+	}
+}
+
+// validationProblem is about a body that is well-formed but breaks a rule.
+func validationProblem(fields []fieldProblem) *problem {
+	detail := "1 field is invalid."
+	if len(fields) != 1 {
+		detail = strconv.Itoa(len(fields)) + " fields are invalid."
+	}
+	return &problem{
+		Type: typePrefix + "validation", Title: "Validation failed", Status: http.StatusUnprocessableEntity,
+		Detail: detail, Errors: fields,
+	}
 }
 
 func internalProblem() *problem {

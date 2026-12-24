@@ -56,22 +56,23 @@ test-integration: ## Run all tests, also those that need Docker
 	go test -race -tags integration ./...
 
 FUZZTIME ?= 20s
-FUZZ_TARGETS := FuzzNewName FuzzNewDescription
+FUZZ_TARGETS := FuzzNewName FuzzNewDescription FuzzDecodeFields
 
 .PHONY: fuzz $(FUZZ_TARGETS)
-fuzz: ## Fuzz the input validation, FUZZTIME=20s
+fuzz: ## Fuzz the validation and the decoding, FUZZTIME=20s
 	@$(MAKE) --no-print-directory -j$(words $(FUZZ_TARGETS)) $(FUZZ_TARGETS)
 
 $(FUZZ_TARGETS):
-	go test -run '^$$' -fuzz '^$@$$' -fuzztime $(FUZZTIME) -parallel 4 ./internal/company
+	go test -run '^$$' -fuzz '^$@$$' -fuzztime $(FUZZTIME) -parallel 4 ./$$(dirname $$(grep -rlw 'func $@' internal))
 
 .PHONY: bench
 bench: ## Run the benchmarks
-	go test -run '^$$' -bench . ./internal/company
+	go test -run '^$$' -bench . ./internal/company ./internal/httpapi
 
 .PHONY: escape
-escape: ## Show what the validation code allocates on the heap
-	@go build -gcflags=-m=1 ./internal/company 2>&1 | grep -E 'escapes to heap|moved to heap' | sort -u
+escape: ## Show what the validation and decoding code allocate on the heap
+	@go build -gcflags=-m=1 ./internal/company ./internal/httpapi 2>&1 | \
+		grep -E '(company/.*|httpapi/body.go).*(escapes to heap|moved to heap)' | sort -u
 
 .PHONY: tidy
 tidy: ## Tidy go.mod and go.sum
