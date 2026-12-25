@@ -32,6 +32,8 @@ func (fakeTokens) Verify(token string) (auth.Caller, error) {
 		return auth.Caller{Subject: "user-2", Scopes: []string{"companies:write"}}, nil
 	case "read-token":
 		return auth.Caller{Subject: testActor, Scopes: []string{"openid"}}, nil
+	case "long-token":
+		return auth.Caller{}, errors.New(strings.Repeat("x", 10_000))
 	default:
 		return auth.Caller{}, errors.New("secret reason")
 	}
@@ -165,6 +167,7 @@ func TestRefusalsHaveAReason(t *testing.T) {
 	}{
 		{"no token", "", "no access token"},
 		{"bad token", "Bearer bad-token", "secret reason"},
+		{"long reason", "Bearer long-token", strings.Repeat("x", 200) + "..."}, // a token can make it as long as it wants
 		{"no scope", "Bearer read-token", "the token does not have the scope companies:write"},
 		{"allowed", "Bearer write-token", ""},
 	} {

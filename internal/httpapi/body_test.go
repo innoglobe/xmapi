@@ -4,11 +4,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/innoglobe/xmapi/internal/company"
 )
@@ -170,6 +172,29 @@ func TestReadFields(t *testing.T) {
 	broken := io.MultiReader(strings.NewReader(`{`), errorReader{})
 	if _, err := read(http.MethodPost, jsonType, broken, jsonType); status(err) != 400 {
 		t.Errorf("a body that breaks off: %v, want status 400", err)
+	}
+}
+
+// The client begins to send a body and then stops. That is not a mistake in the
+// body, and another try can work.
+func TestBodyIsTooSlow(t *testing.T) {
+	t.Parallel()
+	h, _ := newAPI(t)
+	srv := httptest.NewUnstartedServer(h)
+	srv.Config.ReadTimeout = 100 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, _ = io.WriteString(conn, "POST /v1/companies HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer write-token"+
+		"\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	answer, _ := io.ReadAll(conn)
+	if !strings.HasPrefix(string(answer), "HTTP/1.1 408 ") || !strings.Contains(string(answer), `"status":408`) {
+		t.Errorf("answer = %q, want a problem with status 408", answer)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -71,6 +72,9 @@ func readFields(w http.ResponseWriter, r *http.Request, mediaTypes ...string) (c
 	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return company.Fields{}, plainProblem(http.StatusRequestEntityTooLarge,
 			"The body must have at most "+strconv.FormatInt(tooLarge.Limit, 10)+" bytes.")
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) { // the ReadTimeout of the server
+		return company.Fields{}, plainProblem(http.StatusRequestTimeout, "The body did not arrive in time.")
 	}
 	if err != nil {
 		return company.Fields{}, malformedProblem("The body did not arrive completely.")

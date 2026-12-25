@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -80,6 +82,27 @@ func TestRequestsPerAddress(t *testing.T) {
 		}
 		expectTooMany(t, from("1.1.1.1", http.MethodGet, path), path, tooMany)
 	})
+}
+
+// Somebody who looks into the log for a client that gets errors must find it.
+func TestRefusedRequestsAreLogged(t *testing.T) {
+	t.Parallel()
+	opts, _, tel := newOptions(t)
+	var logs bytes.Buffer
+	opts.Logger = telemetry.NewLogger(&logs, slog.LevelInfo)
+	cfg := noLimits()
+	cfg.IPRate, cfg.IPBurst = 1, 1
+	opts.Limits = newLimits(t, cfg, 1, tel.MeterProvider())
+	h := NewHandler(opts)
+	get(t, h, "/nope", nil)
+	rec := get(t, h, "/nope", http.Header{requestIDHeader: {"abc"}})
+	lines := logLines(t, &logs, "request")
+	if len(lines) != 2 || lines[1]["status"] != 429.0 || lines[1]["request_id"] != "abc" {
+		t.Errorf("access log = %v, want two lines and the second with status 429", lines)
+	}
+	if got := rec.Header().Get(requestIDHeader); got != "abc" {
+		t.Errorf("request ID = %q, want abc", got)
+	}
 }
 
 func TestChangesPerUser(t *testing.T) {

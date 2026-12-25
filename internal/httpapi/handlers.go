@@ -142,8 +142,8 @@ func (a *api) delete(w http.ResponseWriter, r *http.Request, actor string) error
 	return nil
 }
 
-// companyID reads the ID in the path. uuid.Parse also accepts other notations,
-// but a company should have only one address.
+// companyID reads the ID in the path. uuid.Parse also accepts notations without
+// dashes or in braces, which nobody needs here. Capital letters are fine.
 func companyID(r *http.Request) (uuid.UUID, error) {
 	s := r.PathValue("id")
 	id, err := uuid.Parse(s)

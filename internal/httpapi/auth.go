@@ -15,6 +15,9 @@ import (
 // writeScope is what a token must allow for a create, a patch or a delete.
 const writeScope = "companies:write"
 
+// maxReason limits what a caller without a valid token can write into our log.
+const maxReason = 200
+
 // TokenVerifier finds out who a token belongs to.
 type TokenVerifier interface {
 	Verify(token string) (auth.Caller, error)
@@ -59,6 +62,9 @@ func (a *api) withActor(
 // it, because it would also help somebody who tries to forge tokens. The trace is
 // not marked as failed: the mistake is the caller's, not ours.
 func (a *api) noteRefusal(w http.ResponseWriter, r *http.Request, reason string) {
+	if len(reason) > maxReason {
+		reason = strings.ToValidUTF8(reason[:maxReason], "") + "..."
+	}
 	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("xmapi.refused", reason))
 	a.logger.LogAttrs(r.Context(), slog.LevelInfo, "access refused", slog.String("reason", reason), requestID(w))
 }

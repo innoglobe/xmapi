@@ -8,10 +8,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
 	"github.com/innoglobe/xmapi/internal/company"
@@ -106,7 +108,9 @@ func TestPanic(t *testing.T) {
 // Half of a response must not look like a complete one.
 func TestPanicAfterTheResponseBegan(t *testing.T) {
 	t.Parallel()
-	opts, _, _ := newOptions(t)
+	opts, spans, _ := newOptions(t)
+	var logs bytes.Buffer
+	opts.Logger = telemetry.NewLogger(&logs, slog.LevelInfo)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /half", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "half")
@@ -136,26 +140,47 @@ func TestPanicAfterTheResponseBegan(t *testing.T) {
 	if body, err := fetch("/abort"); body != "" || err == nil {
 		t.Errorf("got %q, %v; want only an error", body, err)
 	}
+	srv.Close() // waits for the handlers
+	if n := len(logLines(t, &logs, "request")); n != 2 {
+		t.Errorf("the access log has %d lines, want one for each request:\n%s", n, &logs)
+	}
+	if got := spans.Ended()[0].Status().Code; got != codes.Error {
+		t.Errorf("status of the first span = %v, want an error", got)
+	}
 }
 
 func TestAccessLog(t *testing.T) {
 	t.Parallel()
-	opts, spans, _ := newOptions(t)
+	opts, spans, tel := newOptions(t)
+	limits := noLimits()
+	limits.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} // httptest uses it
+	opts.Limits = newLimits(t, limits, 100, tel.MeterProvider())
 	var logs bytes.Buffer
 	opts.Logger = telemetry.NewLogger(&logs, slog.LevelInfo)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /things/{id}", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "12345") })
-	get(t, withMiddleware(mux, opts), "/things/7?token=secret", http.Header{requestIDHeader: {"abc"}})
+	get(t, withMiddleware(mux, opts), "/things/7?token=secret", http.Header{
+		requestIDHeader: {"abc"}, "X-Forwarded-For": {"6.6.6.6, 1.1.1.1"}, // the first one is forged
+	})
 
 	if strings.Contains(logs.String(), "secret") {
 		t.Errorf("the query is in the log: %s", &logs)
+	}
+	for _, attr := range spans.Ended()[0].Attributes() {
+		if value := attr.Value.String(); strings.Contains(value, "secret") || strings.Contains(value, "6.6.6.6") {
+			t.Errorf("the span has %s = %q", attr.Key, value)
+		}
+	}
+	attrs := attribute.NewSet(spans.Ended()[0].Attributes()...)
+	if client, _ := attrs.Value("client.address"); client.AsString() != "1.1.1.1" {
+		t.Errorf("client.address = %q, want 1.1.1.1", client.AsString())
 	}
 	lines := logLines(t, &logs, "request")
 	if len(lines) != 1 {
 		t.Fatalf("%d lines, want 1", len(lines))
 	}
 	for key, want := range map[string]any{
-		"level": "INFO", "method": "GET", "path": "/things/7", "status": 200.0, "size": 5.0, "request_id": "abc",
+		"level": "INFO", "method": "GET", "path": "/things/7", "status": 200.0, "size": 5.0, "request_id": "abc", "client": "1.1.1.1",
 		"trace_id": spans.Ended()[0].SpanContext().TraceID().String(),
 	} {
 		if lines[0][key] != want {

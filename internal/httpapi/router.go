@@ -12,7 +12,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// maxBodySize is far more than the largest valid company needs.
+// maxBodySize is far more than a company needs. Only a long description in which
+// every accent is an escaped character of its own could be larger.
 const maxBodySize = 64 << 10
 
 // Options holds what the public API handler depends on.
@@ -48,13 +49,14 @@ func withMiddleware(mux *http.ServeMux, opts Options) http.Handler {
 	h = http.MaxBytesHandler(h, maxBodySize)
 	h = limitClients(opts.Limits, opts.Logger, h)
 	h = recoverPanics(opts.Logger, h)
-	h = logAccess(opts.Logger, h)
+	h = logAccess(opts.Logger, opts.Limits.proxies, h)
 	h = withRequestID(h)
 	h = forbidSniffing(h)
-	return otelhttp.NewMiddleware("http.server",
+	h = otelhttp.NewMiddleware("http.server",
 		otelhttp.WithRouteTracking(),
 		otelhttp.WithTracerProvider(opts.TracerProvider),
 		otelhttp.WithMeterProvider(opts.MeterProvider),
 		otelhttp.WithPropagators(opts.Propagator),
 	)(h)
+	return dropQuery(h)
 }

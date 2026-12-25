@@ -83,6 +83,28 @@ func TestTooManyInProgress(t *testing.T) {
 	}
 }
 
+// There is only one slot, so a call that keeps it blocks all that follow.
+func TestEveryCallFreesItsSlot(t *testing.T) {
+	t.Parallel()
+	h, _ := newNarrowAPI(t, company.NewService(companytest.NewStore(), testClock(), testIDs()))
+	path := do(t, h, http.MethodPost, "/v1/companies", acme).Header().Get("Location")
+	for _, r := range []struct {
+		method, body string
+		want         int
+	}{
+		{http.MethodGet, "", 200},
+		{http.MethodPatch, `{"employees":7}`, 200},
+		{http.MethodDelete, "", 204},
+		{http.MethodDelete, "", 404},
+		{http.MethodPatch, `{}`, 404},
+		{http.MethodGet, "", 404},
+	} {
+		if got := do(t, h, r.method, path, r.body).Code; got != r.want {
+			t.Errorf("%s = %d, want %d", r.method, got, r.want)
+		}
+	}
+}
+
 func TestPanicFreesTheSlot(t *testing.T) {
 	t.Parallel()
 	h, _ := newNarrowAPI(t, brokenService{get: func(context.Context) error { panic("boom") }})

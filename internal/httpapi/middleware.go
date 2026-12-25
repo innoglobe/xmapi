@@ -11,11 +11,28 @@ import (
 	"time"
 	"uuid"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/innoglobe/xmapi/internal/ratelimit"
 )
 
 const requestIDHeader = "X-Request-Id" // the spelling that net/http uses
+
+// dropQuery removes the query before the tracing can record it. We do not use
+// one, but somebody could send a token there.
+func dropQuery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			withoutQuery, u := *r, *r.URL
+			u.RawQuery = ""
+			withoutQuery.URL = &u
+			r = &withoutQuery
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // forbidSniffing tells browsers not to guess the type of a body, because a name
 // can look like HTML with a script. It covers the redirects of the router too.
@@ -61,10 +78,13 @@ func setLoggedActor(ctx context.Context, actor string) {
 	}
 }
 
-// logAccess writes one line per request.
-func logAccess(logger *slog.Logger, next http.Handler) http.Handler {
+// logAccess writes one line per request. It also corrects the address of the
+// client in the trace, because the tracing believes everybody who sends one.
+func logAccess(logger *slog.Logger, proxies ratelimit.Proxies, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		client := proxies.ClientAddr(r).String()
+		trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("client.address", client))
 		var actor string // stays empty if nobody asks for a token
 		ctx := context.WithValue(r.Context(), actorKey{}, &actor)
 		rec := &recorder{ResponseWriter: w}
@@ -76,6 +96,7 @@ func logAccess(logger *slog.Logger, next http.Handler) http.Handler {
 				slog.Int("status", rec.status),
 				slog.Int64("size", rec.size),
 				slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
+				slog.String("client", client),
 				requestID(w),
 			}
 			if actor != "" {
