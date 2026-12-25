@@ -98,7 +98,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		command = token.mint
 	case "healthcheck":
 		command = healthcheck
-	case "help", "-h", "--help":
+	case "help", "-h", "--help", "migrate -h", "migrate --help", "token -h", "token --help":
 		fmt.Fprint(stdout, usage)
 		return 0
 	default:

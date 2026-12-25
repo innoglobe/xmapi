@@ -1,19 +1,86 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/innoglobe/xmapi/internal/auth"
 )
 
 const configFlag = "--config=../../config.yaml"
+
+// TestMain lets TestSignals start this test binary as the real program.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUN_AS_PROGRAM") != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+// A signal stops the service in order. A second one ends it at once, for
+// somebody who does not want to wait.
+func TestSignals(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	publicKey := filepath.Join(dir, "public.pem")
+	if err := auth.EnsureKeys(filepath.Join(dir, "private.pem"), publicKey); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name       string
+		drainDelay string
+		signals    int
+		want       string // how the process ends
+	}{
+		{"one signal", "0s", 1, "exit status 0"},
+		{"two signals", "1m", 2, "signal: terminated"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			program := exec.CommandContext(ctx, os.Args[0], "serve", configFlag) //nolint:gosec // it starts itself
+			program.Env = []string{
+				"RUN_AS_PROGRAM=1", "XMAPI_HTTP__ADDR=127.0.0.1:0", "XMAPI_ADMIN__ADDR=127.0.0.1:0",
+				"XMAPI_DATABASE__PORT=1", "XMAPI_TELEMETRY__OTLP_ENDPOINT=", "XMAPI_AUTH__PUBLIC_KEY_FILE=" + publicKey,
+				"XMAPI_SHUTDOWN__DRAIN_DELAY=" + tt.drainDelay,
+			}
+			stdout, err := program.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := program.Start(); err != nil {
+				t.Fatal(err)
+			}
+			logs := bufio.NewScanner(stdout)
+			for _, msg := range []string{"starting", "shutting down"}[:tt.signals] {
+				for logs.Scan() && !strings.Contains(logs.Text(), msg) {
+				}
+				time.Sleep(50 * time.Millisecond) // the reaction to the first signal is not one step
+				if err := program.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _ = io.Copy(io.Discard, stdout)
+			_ = program.Wait() // the state says the same as the error
+			if got := program.ProcessState.String(); got != tt.want {
+				t.Errorf("the program ended with %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestRun(t *testing.T) {
 	t.Parallel()
@@ -28,6 +95,8 @@ func TestRun(t *testing.T) {
 		{name: "no command", wantCode: 2, wantStderr: "Usage: xmapi"},
 		{name: "unknown command", args: []string{"nope"}, wantCode: 2, wantStderr: `unknown command "nope"`},
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "Usage: xmapi"},
+		{name: "help for half a command", args: []string{"migrate", "--help"}, wantCode: 0, wantStdout: "Usage: xmapi"},
+		{name: "short help for half a command", args: []string{"token", "-h"}, wantCode: 0, wantStdout: "Usage: xmapi"},
 		{name: "unknown flag", args: []string{"serve", "--nope"}, wantCode: 2, wantStderr: "nope"},
 		{name: "extra argument", args: []string{"serve", "now"}, wantCode: 2, wantStderr: `unexpected argument "now"`},
 		{name: "flag of another command", args: []string{"relay", "--with-relay"}, wantCode: 2, wantStderr: "with-relay"},
