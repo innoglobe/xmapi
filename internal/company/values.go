@@ -19,7 +19,7 @@ const (
 )
 
 // Name is a valid company name: trimmed, in Unicode form NFC, 1 to 15
-// characters long and without control or invisible characters.
+// characters long and without control characters, invisible ones or special spaces.
 type Name struct {
 	value string
 	key   string
@@ -32,6 +32,9 @@ func NewName(s string) (Name, error) {
 	// see the extra character.
 	if strings.ContainsFunc(s, isInvisible) {
 		return Name{}, errors.New("must not contain invisible characters")
+	}
+	if strings.ContainsFunc(s, isSpecialSpace) {
+		return Name{}, errors.New("must not contain special spaces, only normal ones")
 	}
 	value, err := normalise(s, maxNameLen, "")
 	if err != nil {
@@ -109,9 +112,14 @@ func (e EmployeeCount) Int64() int64 { return int64(e.value) }
 // isInvisible reports whether r normally shows nothing on screen, such as a
 // zero-width space. Two names that differ only in such characters look the same.
 func isInvisible(r rune) bool {
-	return unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp,
+	const emptyBraille = '\u2800' // a symbol for Unicode, but it has no dots
+	return r == emptyBraille || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp,
 		unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
+
+// isSpecialSpace reports whether r is a space other than the one on a keyboard,
+// such as a no-break space. On screen nobody can tell them apart.
+func isSpecialSpace(r rune) bool { return r != ' ' && unicode.Is(unicode.Zs, r) }
 
 // normalise returns s in form NFC. It rejects text that is too long, is not
 // valid UTF-8, or has control characters other than those in allowedControls.

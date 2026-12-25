@@ -44,6 +44,11 @@ func TestNewName(t *testing.T) {
 		{name: "paragraph separator", in: "Ac\u2029me", wantErr: "invisible characters"},
 		{name: "Hangul filler", in: "Ac\u3164me", wantErr: "invisible characters"},
 		{name: "variation selector", in: "Acme\ufe0f", wantErr: "invisible characters"},
+		{name: "empty Braille pattern", in: "\u2800", wantErr: "invisible characters"},
+		{name: "no-break space", in: "Acme\u00a0Inc", wantErr: "special spaces"},
+		{name: "em space", in: "Acme\u2003Inc", wantErr: "special spaces"},
+		{name: "ideographic space", in: "Acme\u3000Inc", wantErr: "special spaces"},
+		{name: "no-break spaces around it are trimmed", in: "\u00a0Acme Inc\u00a0", want: "Acme Inc"},
 		// "Too long" would confuse someone who sees only 15 characters.
 		{name: "15 visible characters and one invisible", in: strings.Repeat("a", 15) + "\u200b", wantErr: "invisible characters"},
 	}

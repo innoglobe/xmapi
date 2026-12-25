@@ -192,7 +192,8 @@ make jaeger             # optional, for the traces
 - **Reading is public.** Changes need a token with the scope `companies:write`.
 - **The service checks tokens but does not issue them.** `make token` is only for development.
 - **Names** have 1 to 15 characters, not bytes. `Acme` and `ACME` are the same name. Control characters and invisible
-  characters are refused, because two different names could look the same. Special kinds of spaces are still allowed.
+  characters are refused, because two different names could look the same. For the same reason, the normal space is the
+  only one that is allowed.
 - **The ID** comes from the service. A request that contains one is refused.
 - **Delete** really deletes. The event contains the last state of the company.
 - **A patch that changes nothing** succeeds, but makes no new version and no event.
