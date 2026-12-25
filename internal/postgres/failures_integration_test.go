@@ -333,18 +333,22 @@ func TestDatabaseStopsAnswering(t *testing.T) {
 	}
 }
 
-// silentConn is a connection on which nothing arrives any more, without an
-// error, while silent is true.
+// silentConn is a connection on which no answer arrives, and no error either,
+// while silent is true. The server still gets everything: pgx cancels the query
+// and ends the connection in the background, maybe before the silence is over,
+// and does not repeat that.
 type silentConn struct {
 	net.Conn
 	silent *atomic.Bool
 }
 
-func (c silentConn) Write(b []byte) (int, error) {
-	if c.silent.Load() {
-		return len(b), nil
+func (c silentConn) Read(b []byte) (int, error) {
+	for {
+		n, err := c.Conn.Read(b)
+		if err != nil || !c.silent.Load() {
+			return n, err
+		}
 	}
-	return c.Conn.Write(b)
 }
 
 // After a failover the pool can still be connected to the old primary, which is
