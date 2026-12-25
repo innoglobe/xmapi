@@ -21,6 +21,14 @@ const (
 	cleanupInterval = time.Minute      // how often the leader deletes old events
 	minBackoff      = 100 * time.Millisecond
 	maxBackoff      = 30 * time.Second
+
+	// failingBatch is the size of a batch while some messages fail. Such a batch
+	// takes the whole time limit of the broker, no matter how many are in it.
+	failingBatch = 2000
+
+	// maxHeld limits the keys that the relay leaves out. With many more, looking
+	// for the other messages would take too long.
+	maxHeld = 100_000
 )
 
 // Message is an event that waits in the outbox.
@@ -62,7 +70,8 @@ type Session interface {
 // Publisher sends messages to the broker.
 type Publisher interface {
 	// Publish sends the messages in order and waits for the broker to confirm
-	// them. The error at position i belongs to the message at position i.
+	// them. The error at position i belongs to the message at position i. After a
+	// message that failed, it should not send a later one with the same key.
 	Publish(ctx context.Context, msgs []Message) []error
 }
 
@@ -76,6 +85,9 @@ type Relay struct {
 	logger      *slog.Logger
 	metrics     *metrics
 
+	// These stay when a session breaks. Otherwise the next one would begin with
+	// the same messages or the same slow query, and might get no further either.
+	held             heldKeys
 	backlog, cleanup every // when the leader does these
 }
 
@@ -147,51 +159,59 @@ func (r *Relay) runSession(ctx, work context.Context, retry *backoff) error {
 // lead publishes messages, batch by batch. It returns an error only if the
 // database failed; if the broker fails, the relay stays the leader and waits.
 //
-// It resets reconnect only after messages were marked or when none are waiting.
-// If they could be sent but not marked, each new session would send them again,
-// so the sessions must get rare.
+// It resets reconnect only when a batch is done. If messages could be sent but
+// not marked, each new session would send them again, so the sessions must get
+// rare.
 func (r *Relay) lead(ctx, work context.Context, s Session, reconnect *backoff) error {
-	var held heldKeys
 	for ctx.Err() == nil {
-		retrying := held.release(r.cfg.BatchSize)
-		msgs, err := s.Pending(work, held.keys, r.cfg.BatchSize)
+		limit := r.cfg.BatchSize
+		if len(r.held.keys) > 0 {
+			limit = max(limit, failingBatch)
+		}
+		r.held.release(limit)
+		msgs, err := s.Pending(work, r.held.keys, limit)
 		if err != nil {
 			return err
 		}
-		var wait time.Duration
-		if len(msgs) == 0 {
-			reconnect.reset()
-			wait = held.limit(r.cfg.PollInterval)
-		} else {
-			res := split(msgs, r.publisher.Publish(work, msgs))
-			if len(res.published) > 0 {
-				delays, err := s.MarkPublished(work, res.published)
-				if err != nil {
-					return err
-				}
-				r.metrics.addDelivered(work, delays)
-				reconnect.reset()
-			}
-			next := held.add(res.brokenKeys)
-			if res.failed > 0 {
-				r.metrics.publishErrors.Add(ctx, int64(res.failed))
-				r.logger.WarnContext(ctx, "events could not be published",
-					slog.Int("failed", res.failed), slog.Any("error", res.cause), retryIn(next))
-			}
-			// If nothing gets through, the broker is probably down. But a second try
-			// says nothing about the messages that were not in it.
-			if len(res.published) == 0 && !retrying {
-				wait = next
+		sent := false
+		if len(msgs) > 0 {
+			if sent, err = r.publish(ctx, work, s, msgs); err != nil {
+				return err
 			}
 		}
+		reconnect.reset()
 		if ctx.Err() == nil {
 			if err := r.maintain(work, s); err != nil {
 				return err
 			}
 		}
-		sleep(ctx, wait)
+		if !sent {
+			sleep(ctx, r.held.limit(r.cfg.PollInterval))
+		}
 	}
 	return nil
+}
+
+// publish sends a batch and marks what got through. It reports whether anything
+// did.
+func (r *Relay) publish(ctx, work context.Context, s Session, msgs []Message) (sent bool, err error) {
+	res := split(msgs, r.publisher.Publish(work, msgs))
+	next := r.held.add(res.brokenKeys)
+	if res.failed > 0 {
+		r.metrics.publishErrors.Add(ctx, int64(res.failed))
+		r.logger.WarnContext(ctx, "events could not be published",
+			slog.Int("failed", res.failed), slog.Any("error", res.cause),
+			slog.String("topic", res.first.Topic), slog.String("key", res.first.Key), retryIn(next))
+	}
+	if len(res.published) == 0 {
+		return false, nil
+	}
+	delays, err := s.MarkPublished(work, res.published)
+	if err != nil {
+		return false, err
+	}
+	r.metrics.addDelivered(work, delays)
+	return true, nil
 }
 
 // maintain does what is less important than the messages, so it comes after a
@@ -221,7 +241,8 @@ type result struct {
 	published  []int64  // the messages that may be marked as published
 	brokenKeys []string // the keys of the messages that failed
 	failed     int
-	cause      error // the first one
+	first      Message // the first one that failed
+	cause      error   // why it failed
 }
 
 // split sorts the messages of a batch. A message that follows a failed one with
@@ -235,7 +256,7 @@ func split(msgs []Message, errs []error) result {
 		case errs[i] != nil:
 			res.failed++
 			if res.cause == nil {
-				res.cause = errs[i]
+				res.first, res.cause = m, errs[i]
 			}
 			if !broken[m.Key] {
 				broken[m.Key] = true
@@ -253,25 +274,24 @@ func split(msgs []Message, errs []error) result {
 type heldKeys struct {
 	keys    []string // a queue: a key that fails again goes to the end
 	backoff backoff
-	retryAt time.Time // zero if no try is planned
+	retryAt time.Time // the next try; zero means at once
 }
 
-// release lets the first keys go if it is time to try them again. It reports
-// whether it did.
-func (h *heldKeys) release(limit int) bool {
-	if len(h.keys) == 0 || time.Now().Before(h.retryAt) {
-		return false
+// release lets the first keys go if it is time to try them again.
+func (h *heldKeys) release(limit int) {
+	if len(h.keys) > 0 && !time.Now().Before(h.retryAt) {
+		h.keys = h.keys[min(limit, len(h.keys)):]
+		h.retryAt = time.Time{}
 	}
-	h.keys = h.keys[min(limit, len(h.keys)):]
-	h.retryAt = time.Time{}
-	return true
 }
 
 // add adds the keys that failed in a batch, if any, and returns how long it is
 // until the next try. A new failure does not change a try that is planned, or
-// new failures could put it off for ever.
+// new failures could put it off for ever. If there are too many keys, it lets the
+// first ones go early.
 func (h *heldKeys) add(keys []string) time.Duration {
 	h.keys = append(h.keys, keys...)
+	h.keys = h.keys[max(0, len(h.keys)-maxHeld):]
 	if len(h.keys) == 0 {
 		h.backoff.reset()
 	}
