@@ -35,6 +35,8 @@ curl -i -X DELETE localhost:8080/v1/companies/$ID -H "Authorization: Bearer $TOK
   Kafka.
 - **Metrics:** [localhost:3000](http://localhost:3000) shows them in Grafana: requests, errors, durations, waiting
   events and the database. Grafana starts about 15 seconds after the API.
+- **Alerts:** [localhost:9091/alerts](http://localhost:9091/alerts) shows the [rules](deploy/prometheus/alerts.yml) and
+  which of them fire. Sending messages is a task of the platform.
 - **Check everything at once:** `make smoke` creates and deletes a company and looks for its two events.
 - **Stop:** Ctrl-C, or `make down`. The data stays. `docker compose down -v` deletes it.
 
@@ -169,6 +171,7 @@ make jaeger             # optional, for the traces
 | `make test-integration` | All tests, with PostgreSQL and Kafka in containers |
 | `make fuzz` | Random input for the validation and the decoding |
 | `make vuln` | Known vulnerabilities in the dependencies |
+| `make alerts` | The alert rules for Prometheus |
 
 ## Assumptions
 

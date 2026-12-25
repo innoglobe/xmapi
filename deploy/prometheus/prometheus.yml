@@ -1,6 +1,10 @@
-# Local development only: collects the metrics of the service for Grafana.
+# Local development only: collects the metrics of the service for Grafana, and
+# shows the alerts of alerts.yml. Nobody gets a message.
 global:
   scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files: [alerts.yml]
 
 scrape_configs:
   - job_name: xmapi

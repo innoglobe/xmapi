@@ -1,0 +1,61 @@
+# When somebody should look at the service. "critical" cannot wait until morning.
+# Prometheus only decides; a platform's Alertmanager sends the message.
+groups:
+  - name: xmapi
+    rules:
+      - alert: ServiceDown
+        expr: up{job="xmapi"} == 0 or absent(up{job="xmapi"})
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: Prometheus cannot reach {{ or $labels.instance "any replica" }}
+          description: Look at the state and the last log lines of the replica.
+
+      # Only the leader reports waiting events. Without one, EventsAreLate is silent.
+      # If a leader disappears, the next one takes over after about 25 seconds.
+      - alert: NoRelayLeader
+        expr: sum(outbox_relay_leader) < 1 or absent(outbox_relay_leader)
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: Nobody sends events to Kafka
+          description: Changes still work and their events are kept. Look at the relay and its connection to the database.
+
+      # During an outage of Kafka the age is measured only every 50 seconds.
+      - alert: EventsAreLate
+        expr: max(outbox_oldest_pending_age_seconds) > 30
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: The oldest event has been waiting for {{ $value | humanizeDuration }}
+          description: Nothing is lost. Look at Kafka and at the errors of the relay in the log.
+
+      - alert: TooManyErrors
+        expr: |
+          sum(rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]))
+            / sum(rate(http_server_request_duration_seconds_count[5m])) > 0.01
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the requests fail"
+          description: 503 means that the database is down or too slow. A 500 is in the log with its trace.
+
+      - alert: SlowRequests
+        expr: histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket[5m]))) > 0.15
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 1 of 100 requests takes longer than {{ $value | humanizeDuration }}
+          description: Look at slow requests in the traces. Usually it is the database.
+
+      - alert: DatabasePoolFull
+        expr: |
+          sum by (instance) (pgxpool_acquired_connections)
+            / sum by (instance) (pgxpool_max_connections) > 0.9
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} uses {{ $value | humanizePercentage }} of its database connections"
+          description: >-
+            Look for slow queries first. Before raising database.max_conns, check that
+            all replicas together stay below max_connections of PostgreSQL.

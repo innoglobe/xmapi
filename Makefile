@@ -35,6 +35,11 @@ token: ## Print a token for "make up", ARGS='--sub me --ttl 5m'
 smoke: ## Check "make up": create a company and wait for its events
 	./deploy/smoke.sh
 
+.PHONY: alerts
+alerts: ## Check and test the alert rules for Prometheus
+	docker compose run --rm --entrypoint promtool prometheus check config /etc/prometheus/prometheus.yml
+	docker compose run --rm --entrypoint promtool prometheus test rules /etc/prometheus/alerts_test.yml
+
 .PHONY: db
 db: ## Start a local PostgreSQL in Docker
 	docker compose up -d --wait postgres

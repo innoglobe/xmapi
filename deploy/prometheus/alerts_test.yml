@@ -1,0 +1,106 @@
+# Tests of alerts.yml, for "make alerts". Each one lists all alerts that fire.
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+
+tests:
+  - name: everything is just inside the limits
+    interval: 15s
+    input_series:
+      - &up {series: 'up{job="xmapi", instance="a"}', values: 1x80}
+      - &leader {series: 'outbox_relay_leader{instance="a"}', values: 1x80}
+      - {series: 'outbox_relay_leader{instance="b"}', values: 0x80}
+      - {series: 'outbox_oldest_pending_age_seconds{instance="a"}', values: 29x80}
+      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="200"}', values: 0+995x80}
+      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="503"}', values: 0+5x80}
+      - {series: 'http_server_request_duration_seconds_bucket{le="0.1"}', values: 0+988x80}
+      - {series: 'http_server_request_duration_seconds_bucket{le="0.25"}', values: 0+1000x80}
+      - {series: 'http_server_request_duration_seconds_bucket{le="+Inf"}', values: 0+1000x80}
+      - {series: 'pgxpool_acquired_connections{instance="a"}', values: 18x80}
+      - {series: 'pgxpool_max_connections{instance="a"}', values: 20x80}
+    promql_expr_test:
+      - {expr: &firing 'count by (alertname) (ALERTS{alertstate="firing"})', eval_time: 20m, exp_samples: []}
+
+  - name: one of two replicas is down
+    interval: 15s
+    input_series:
+      - *up
+      - *leader
+      - {series: 'up{job="xmapi", instance="b"}', values: 1x3 0x20}
+    promql_expr_test:
+      - {expr: *firing, eval_time: 90s, exp_samples: []}
+      - {expr: *firing, eval_time: 3m, exp_samples: [{labels: '{alertname="ServiceDown"}', value: 1}]}
+
+  - name: there are no metrics at all
+    interval: 15s
+    promql_expr_test:
+      - expr: *firing
+        eval_time: 2m
+        exp_samples:
+          - {labels: '{alertname="ServiceDown"}', value: 1}
+          - {labels: '{alertname="NoRelayLeader"}', value: 1}
+
+  - name: the leader changes within 45 seconds, later there is none
+    interval: 15s
+    input_series:
+      - *up
+      - {series: 'outbox_relay_leader{instance="a"}', values: 1x3 0x30}
+      - {series: 'outbox_relay_leader{instance="b"}', values: 0x6 1x5 0x20}
+    promql_expr_test:
+      - {expr: *firing, eval_time: 90s, exp_samples: []}
+      - {expr: *firing, eval_time: 5m, exp_samples: [{labels: '{alertname="NoRelayLeader"}', value: 1}]}
+
+  - name: events wait for a short time, later for a long time
+    interval: 15s
+    input_series:
+      - *up
+      - *leader
+      - {series: 'outbox_oldest_pending_age_seconds{instance="a"}', values: 0x3 45x3 0x3 40x20}
+    promql_expr_test:
+      - {expr: *firing, eval_time: 105s, exp_samples: []}
+      - {expr: *firing, eval_time: 5m, exp_samples: [{labels: '{alertname="EventsAreLate"}', value: 1}]}
+
+  - name: one error while there are few requests
+    interval: 15s
+    input_series:
+      - *up
+      - *leader
+      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="200"}', values: 0+1x80}
+      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="500"}', values: 0x20 1x60}
+    promql_expr_test:
+      - {expr: 'count_over_time(ALERTS{alertstate="firing"}[20m])', eval_time: 20m, exp_samples: []}
+
+  - name: 2 % of the requests fail
+    interval: 15s
+    input_series:
+      - *up
+      - *leader
+      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="200"}', values: 0+98x80}
+      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="503"}', values: 0+2x80}
+    promql_expr_test:
+      - {expr: *firing, eval_time: 4m, exp_samples: []}
+      - {expr: *firing, eval_time: 6m, exp_samples: [{labels: '{alertname="TooManyErrors"}', value: 1}]}
+
+  - name: 2 % of the requests are slow
+    interval: 15s
+    input_series:
+      - *up
+      - *leader
+      - {series: 'http_server_request_duration_seconds_bucket{le="0.1"}', values: 0+98x80}
+      - {series: 'http_server_request_duration_seconds_bucket{le="0.25"}', values: 0+100x80}
+      - {series: 'http_server_request_duration_seconds_bucket{le="+Inf"}', values: 0+100x80}
+    promql_expr_test:
+      - {expr: *firing, eval_time: 9m, exp_samples: []}
+      - {expr: *firing, eval_time: 11m, exp_samples: [{labels: '{alertname="SlowRequests"}', value: 1}]}
+
+  - name: one of two replicas uses all its connections
+    interval: 15s
+    input_series:
+      - *up
+      - *leader
+      - {series: 'pgxpool_acquired_connections{instance="a"}', values: 1x40}
+      - {series: 'pgxpool_acquired_connections{instance="b"}', values: 20x40}
+      - {series: 'pgxpool_max_connections{instance="a"}', values: 20x40}
+      - {series: 'pgxpool_max_connections{instance="b"}', values: 20x40}
+    promql_expr_test:
+      - {expr: *firing, eval_time: 4m, exp_samples: []}
+      - {expr: *firing, eval_time: 6m, exp_samples: [{labels: '{alertname="DatabasePoolFull"}', value: 1}]}

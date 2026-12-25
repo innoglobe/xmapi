@@ -129,11 +129,12 @@ services:
     ports:
       - "127.0.0.1:16686:16686"
 
-  # Collects the metrics of the API every few seconds.
+  # Collects the metrics of the API every few seconds. It shows the alerts too:
+  # http://localhost:9091/alerts
   prometheus:
     image: prom/prometheus:v3.17.0
     volumes:
-      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
     ports:
       - "127.0.0.1:9091:9090" # the API has 9090

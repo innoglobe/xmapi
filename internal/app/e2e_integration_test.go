@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -154,6 +156,7 @@ func TestEndToEnd(t *testing.T) {
 		n++
 		return n == len(want)
 	})
+	expectMetricsOfAlerts(t, "http://"+adminAddr+"/metrics")
 
 	stop()
 	if err := receive(t, done, "the shutdown"); err != nil {
@@ -167,6 +170,49 @@ func TestEndToEnd(t *testing.T) {
 	if pending != 0 {
 		t.Errorf("%d events are still in the outbox, want none", pending)
 	}
+}
+
+// expectMetricsOfAlerts checks that the service reports everything that the alert
+// rules use. An alert on a metric that does not exist never fires.
+func expectMetricsOfAlerts(t *testing.T, url string) {
+	t.Helper()
+	alerts, err := os.ReadFile("../../deploy/prometheus/alerts.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := regexp.MustCompile(`\b(http|outbox|pgxpool)_\w+`).FindAllString(string(alerts), -1)
+	if len(missing) == 0 {
+		t.Fatal("found no metrics in alerts.yml")
+	}
+	// The relay measures the backlog only after it has sent the events.
+	for deadline := time.Now().Add(testTimeout); ; time.Sleep(20 * time.Millisecond) {
+		metrics := getBody(t, url)
+		missing = slices.DeleteFunc(missing, func(name string) bool { return strings.Contains(metrics, name) })
+		if len(missing) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("alerts.yml uses %q, which the service does not report", missing)
+		}
+	}
+}
+
+func getBody(t *testing.T, url string) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
 }
 
 // traceOf returns the trace ID that a consumer finds in a record.
