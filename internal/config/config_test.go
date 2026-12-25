@@ -177,6 +177,11 @@ func TestLoadRejects(t *testing.T) {
 		{"stop that cuts requests", []string{"XMAPI_SHUTDOWN__HTTP_TIMEOUT=4s"}, []string{"shutdown.http_timeout", "4.5s"}},
 		{"empty batches", []string{"XMAPI_RELAY__BATCH_SIZE=0"}, []string{"relay.batch_size"}},
 		{"negative drain delay", []string{"XMAPI_SHUTDOWN__DRAIN_DELAY=-1s"}, []string{"shutdown.drain_delay"}},
+		{"time without a unit", []string{"XMAPI_RELAY__RETENTION=168"}, []string{"relay.retention", "unit"}},
+		{"empty switch", []string{"XMAPI_KAFKA__TLS="}, []string{"kafka.tls"}},
+		{"empty number", []string{"XMAPI_TELEMETRY__SAMPLE_RATIO="}, []string{"telemetry.sample_ratio"}},
+		{"number that is too big", []string{"XMAPI_DATABASE__MAX_CONNS=5000000000"}, []string{"database.max_conns"}},
+		{"space in a list", []string{"XMAPI_KAFKA__BROKERS=one:9092, two:9092"}, []string{"kafka.brokers"}},
 		{"ratio above 1", []string{"XMAPI_TELEMETRY__SAMPLE_RATIO=1.5"}, []string{"telemetry.sample_ratio"}},
 		{"ratio NaN", []string{"XMAPI_TELEMETRY__SAMPLE_RATIO=NaN"}, []string{"telemetry.sample_ratio"}},
 		{
@@ -201,21 +206,62 @@ func TestLoadRejects(t *testing.T) {
 	}
 }
 
-func TestLoadLists(t *testing.T) {
-	t.Parallel()
+// changedFile returns the path of a copy of the default file in which the texts
+// are replaced: old, new, old, new.
+func changedFile(t *testing.T, oldnew ...string) string {
+	t.Helper()
 	content, err := os.ReadFile(defaultFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := strings.NewReplacer(
-		"trusted_proxies: []", `trusted_proxies: [10.0.0.0/8, "fd00::/8"]`,
-		"brokers: [localhost:9092]", "brokers:\n    - one:9092\n    - two:9092",
-	).Replace(string(content))
+	for i := 0; i < len(oldnew); i += 2 {
+		if !strings.Contains(string(content), oldnew[i]) {
+			t.Fatalf("%s does not contain %q", defaultFile, oldnew[i])
+		}
+	}
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte(file), 0o600); err != nil { //nolint:gosec // a temporary file
+	changed := strings.NewReplacer(oldnew...).Replace(string(content))
+	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil { //nolint:gosec // a temporary file
 		t.Fatal(err)
 	}
-	got, err := Load(path, nil)
+	return path
+}
+
+// YAML has its own types, so the file can be wrong in other ways than the
+// environment.
+func TestLoadRejectsFile(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, old, new string
+		want           string // must appear in the error
+	}{
+		{"time without a unit", "retention: 168h", "retention: 168", "relay.retention"},
+		{"number that is too big", "max_conns: 20", "max_conns: 5000000000", "database.max_conns"},
+		{"fraction", "max_conns: 20", "max_conns: 1.9", "database.max_conns"},
+		{"switch instead of a number", "max_conns: 20", "max_conns: true", "database.max_conns"},
+		{"number instead of a switch", "tls: false", "tls: 7", "kafka.tls"},
+		{"number instead of a text", "issuer: xmapi-dev", "issuer: 7", "auth.issuer"},
+		{"switch without a value", "tls: false", "tls:", "kafka.tls"},
+		{"section without a value", "log:\n  level: info", "log:", "log: must have a value"},
+		{"password of the database", "host: localhost", "host: localhost\n  password: x", "XMAPI_DATABASE__PASSWORD"},
+		{"password of Kafka", "username: \"\"", "username: \"\"\n  password: x", "XMAPI_KAFKA__PASSWORD"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(changedFile(t, tt.old, tt.new), nil)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Load = %v, want an error about %s", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadLists(t *testing.T) {
+	t.Parallel()
+	got, err := Load(changedFile(t,
+		"trusted_proxies: []", `trusted_proxies: [10.0.0.0/8, "fd00::/8"]`,
+		"brokers: [localhost:9092]", "brokers:\n    - one:9092\n    - two:9092",
+	), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

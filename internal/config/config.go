@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,6 +141,9 @@ func Load(path string, environ []string) (Config, error) {
 	if err := k.Load(file.Provider(path), yaml.Parser()); err != nil {
 		return Config{}, fmt.Errorf("reading config file %q: %w", path, err)
 	}
+	if err := checkFile(k); err != nil {
+		return Config{}, fmt.Errorf("invalid config file %q:\n%w", path, err)
+	}
 	envVars := env.Provider(".", env.Opt{
 		Prefix:        envPrefix,
 		TransformFunc: envKey,
@@ -154,11 +158,9 @@ func Load(path string, environ []string) (Config, error) {
 		DecoderConfig: &mapstructure.DecoderConfig{
 			// A misspelled key must stop the service, not be ignored.
 			ErrorUnused: true,
-			// Environment variables are always strings, also for a list.
-			WeaklyTypedInput: true,
 			DecodeHook: mapstructure.ComposeDecodeHookFunc(
-				mapstructure.StringToWeakSliceHookFunc(","),
-				mapstructure.StringToTimeDurationHookFunc(),
+				parseScalar,
+				mapstructure.StringToWeakSliceHookFunc(","), // environment variables are always strings
 				// Must come before the next one, which accepts an empty network.
 				mapstructure.StringToNetIPPrefixHookFunc(),
 				mapstructure.TextUnmarshallerHookFunc(), // slog.Level
@@ -172,6 +174,43 @@ func Load(path string, environ []string) (Config, error) {
 		return Config{}, fmt.Errorf("invalid config:\n%w", err)
 	}
 	return cfg, nil
+}
+
+// checkFile checks what is allowed in an environment variable but not in the file.
+func checkFile(k *koanf.Koanf) error {
+	var errs []error
+	for key, value := range k.All() {
+		// Without this, "tls:" would silently mean false.
+		errs = append(errs, check(value != nil, key, `must have a value; use "" for an empty text`))
+	}
+	for _, key := range []string{"database.password", "kafka.password"} {
+		name := envPrefix + strings.ToUpper(strings.ReplaceAll(key, ".", "__"))
+		errs = append(errs, check(!k.Exists(key), key, "must not be in the file, only in the environment: "+name))
+	}
+	return errors.Join(errs...)
+}
+
+// parseScalar reads times, numbers and switches from their text, from the file
+// in the same way as from the environment. The library alone would read 168 as
+// 168 nanoseconds and 1.9 as 1, and cut off what is too big.
+func parseScalar(_, to reflect.Type, value any) (any, error) {
+	text := fmt.Sprint(value)
+	if to == reflect.TypeFor[time.Duration]() {
+		return time.ParseDuration(text)
+	}
+	if to.PkgPath() != "" {
+		return value, nil // a type such as slog.Level, which can read itself
+	}
+	switch to.Kind() {
+	case reflect.Bool:
+		return strconv.ParseBool(text)
+	case reflect.Int, reflect.Int32:
+		return strconv.ParseInt(text, 10, to.Bits())
+	case reflect.Float64:
+		return strconv.ParseFloat(text, 64)
+	default:
+		return value, nil
+	}
 }
 
 // envKey maps XMAPI_HTTP__READ_TIMEOUT to http.read_timeout.
@@ -317,5 +356,5 @@ func checkAddr(key, addr string) error {
 	if err == nil {
 		_, err = strconv.ParseUint(port, 10, 16)
 	}
-	return check(err == nil, key, "must be host:port or :port with a numeric port")
+	return check(err == nil && !strings.Contains(addr, " "), key, "must be host:port or :port with a numeric port, without spaces")
 }
