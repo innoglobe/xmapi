@@ -3,10 +3,14 @@
 package postgres
 
 import (
+	"context"
+	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5"
 
@@ -77,6 +81,9 @@ func TestOnlyOneSessionLeads(t *testing.T) {
 func TestSessionSettings(t *testing.T) {
 	t.Parallel()
 	s := openSession(t, server.NewDatabase(t))
+	if s.timeout != 5*time.Second {
+		t.Errorf("a call may take %v, want 5s", s.timeout)
+	}
 	for setting, want := range map[string]string{
 		"application_name":        "xmapi-relay",
 		"tcp_keepalives_idle":     "10",
@@ -164,16 +171,18 @@ func TestDeletePublished(t *testing.T) {
 	t.Parallel()
 	cfg := server.NewDatabase(t)
 	s, conn := openSession(t, cfg), testenv.Connect(t, cfg)
-	testenv.Exec(t, conn, insertEvents, 1500)
-	// 1 to 1200 are old, 1201 to 1400 are new, and the rest was never published.
-	// Neither was 7, which must not keep the cleanup from going on behind it.
-	testenv.Exec(t, conn, "UPDATE outbox SET published_at = now() - interval '8 days' WHERE id <= 1200 AND id <> 7")
-	testenv.Exec(t, conn, "UPDATE outbox SET published_at = now() - interval '6 days' WHERE id BETWEEN 1201 AND 1400")
+	testenv.Exec(t, conn, insertEvents, 3500)
+	// 1 to 1200 could never be sent, for example because their topic is gone. They
+	// must not keep the cleanup from what is behind them. Neither must 1201, which
+	// was sent late. 1202 to 2700 are old, 2701 to 2900 are new, and the rest still
+	// waits.
+	testenv.Exec(t, conn, "UPDATE outbox SET published_at = now() - interval '8 days' WHERE id BETWEEN 1202 AND 2700")
+	testenv.Exec(t, conn, "UPDATE outbox SET published_at = now() - interval '6 days' WHERE id = 1201 OR id BETWEEN 2701 AND 2900")
 
 	for i, want := range []struct {
 		more bool
 		left int
-	}{{true, 501}, {true, 301}, {false, 301}} {
+	}{{true, 2501}, {true, 2001}, {false, 2001}} {
 		more, err := s.DeletePublished(t.Context(), 7*24*time.Hour)
 		if err != nil {
 			t.Fatal(err)
@@ -181,6 +190,78 @@ func TestDeletePublished(t *testing.T) {
 		if left := testenv.QueryInt(t, conn, "SELECT count(*) FROM outbox"); more != want.more || left != want.left {
 			t.Errorf("call %d: more = %t, %d rows left; want %t and %d", i+1, more, left, want.more, want.left)
 		}
+	}
+}
+
+// The relay can leave out as many as 100,000 companies. Without the hash table,
+// PostgreSQL would compare each event with each of them, which takes minutes.
+func TestPendingSkipsManyKeys(t *testing.T) {
+	t.Parallel()
+	cfg := server.NewDatabase(t)
+	testenv.Exec(t, testenv.Connect(t, cfg), "ALTER DATABASE "+cfg.Name+" SET work_mem = '1MB'") // must not matter
+	s := openSession(t, cfg)
+	keys := make([]string, 100_000)
+	for i := range keys {
+		keys[i] = uuid.NewV7().String()
+	}
+	rows, err := s.conn.Query(t.Context(), "EXPLAIN "+pendingQuery, keys, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if text := strings.Join(plan, "\n"); err != nil || !strings.Contains(text, "hashed") || strings.Contains(text, "Sort") {
+		t.Errorf("the events are read like this, %v:\n%s", err, text[:min(len(text), 2000)])
+	}
+}
+
+// The network is cut or the database freezes. Every call must end by itself, or
+// the relay would hang and no other one could take over.
+func TestSessionWithoutAnswer(t *testing.T) {
+	t.Parallel()
+	cfg := server.NewDatabase(t)
+	for name, call := range map[string]func(context.Context, *OutboxSession) error{
+		"TryLead": func(ctx context.Context, s *OutboxSession) error {
+			_, err := s.TryLead(ctx)
+			return err
+		},
+		"Pending": func(ctx context.Context, s *OutboxSession) error {
+			_, err := s.Pending(ctx, nil, 10)
+			return err
+		},
+		"MarkPublished": func(ctx context.Context, s *OutboxSession) error {
+			_, err := s.MarkPublished(ctx, []int64{1})
+			return err
+		},
+		"DeletePublished": func(ctx context.Context, s *OutboxSession) error {
+			_, err := s.DeletePublished(ctx, time.Hour)
+			return err
+		},
+		"Backlog": func(ctx context.Context, s *OutboxSession) error {
+			_, err := s.Backlog(ctx)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var silent atomic.Bool
+			connConfig := testenv.Connect(t, cfg).Config()
+			connConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+				return silentConn{conn, &silent}, err
+			}
+			conn, err := pgx.ConnectConfig(t.Context(), connConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &OutboxSession{conn: conn, timeout: 200 * time.Millisecond}
+			defer s.Close()
+			silent.Store(true)
+			start := time.Now()
+			err = call(t.Context(), s)
+			if took := time.Since(start); err == nil || took > 2*time.Second {
+				t.Errorf("the call ended with %v after %v, want an error after %v", err, took, s.timeout)
+			}
+		})
 	}
 }
 

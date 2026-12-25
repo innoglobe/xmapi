@@ -34,7 +34,8 @@ const (
 // and not one from the pool, because the lock belongs to the connection: if the
 // connection is lost, the lock is free and nothing can be marked through it.
 type OutboxSession struct {
-	conn *pgx.Conn
+	conn    *pgx.Conn
+	timeout time.Duration // of each statement
 }
 
 var _ outbox.Session = (*OutboxSession)(nil)
@@ -48,7 +49,7 @@ func OpenOutboxSession(ctx context.Context, cfg config.Database) (*OutboxSession
 	maps.Copy(connConfig.RuntimeParams, map[string]string{
 		"application_name": "xmapi-relay",
 		// The server checks if the relay is still there. If its machine
-		// disappears, the lock is free after about 25 seconds, not two hours.
+		// disappears, the lock is free after about 15 seconds, not two hours.
 		"tcp_keepalives_idle":     "10",
 		"tcp_keepalives_interval": "5",
 		"tcp_keepalives_count":    "3",
@@ -57,6 +58,8 @@ func OpenOutboxSession(ctx context.Context, cfg config.Database) (*OutboxSession
 		// the outbox grows fast, PostgreSQL does not know its size yet, and would
 		// sometimes read and sort all of it instead.
 		"enable_sort": "off",
+		// Enough for a hash table of all the keys that Pending may have to skip.
+		"work_mem": "64MB",
 	})
 	// On a standby the relay could read events and send them, but not mark them.
 	connConfig.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
@@ -64,7 +67,7 @@ func OpenOutboxSession(ctx context.Context, cfg config.Database) (*OutboxSession
 	if err != nil {
 		return nil, fmt.Errorf("connecting the relay: %w", err)
 	}
-	return &OutboxSession{conn: conn}, nil
+	return &OutboxSession{conn: conn, timeout: sessionTimeout}, nil
 }
 
 // Close implements outbox.Session. It also gives the lock back.
@@ -77,7 +80,7 @@ func (s *OutboxSession) Close() {
 
 // TryLead implements outbox.Session.
 func (s *OutboxSession) TryLead(ctx context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	var leader bool
 	if err := s.conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", relayLock).Scan(&leader); err != nil {
@@ -86,6 +89,13 @@ func (s *OutboxSession) TryLead(ctx context.Context) (bool, error) {
 	return leader, nil
 }
 
+const pendingQuery = `
+	SELECT id, topic, msg_key, payload, coalesce(traceparent, ''), coalesce(tracestate, '')
+	FROM outbox
+	WHERE published_at IS NULL AND msg_key NOT IN (SELECT unnest($1::text[]))
+	ORDER BY id
+	LIMIT $2`
+
 // Pending implements outbox.Session. It always starts from the oldest event and
 // does not remember a position: an event can be committed after one with a
 // higher ID, and would then be skipped.
@@ -93,14 +103,9 @@ func (s *OutboxSession) TryLead(ctx context.Context) (bool, error) {
 // The subquery makes PostgreSQL look up the keys in a hash table. With <> ALL it
 // would compare each event with each key.
 func (s *OutboxSession) Pending(ctx context.Context, skip []string, limit int) ([]outbox.Message, error) {
-	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	rows, err := s.conn.Query(ctx, `
-		SELECT id, topic, msg_key, payload, coalesce(traceparent, ''), coalesce(tracestate, '')
-		FROM outbox
-		WHERE published_at IS NULL AND msg_key NOT IN (SELECT unnest($1::text[]))
-		ORDER BY id
-		LIMIT $2`, skip, limit)
+	rows, err := s.conn.Query(ctx, pendingQuery, skip, limit)
 	if err != nil {
 		return nil, fmt.Errorf("reading pending events: %w", err)
 	}
@@ -114,7 +119,7 @@ func (s *OutboxSession) Pending(ctx context.Context, skip []string, limit int) (
 // MarkPublished implements outbox.Session. The database measures how long the
 // events have waited, because the clocks of two machines never quite agree.
 func (s *OutboxSession) MarkPublished(ctx context.Context, ids []int64) ([]time.Duration, error) {
-	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	rows, err := s.conn.Query(ctx, `
 		UPDATE outbox
@@ -132,22 +137,22 @@ func (s *OutboxSession) MarkPublished(ctx context.Context, ids []int64) ([]time.
 }
 
 // DeletePublished implements outbox.Session. The age is checked after the oldest
-// rows are chosen. Together with the choice, it would make PostgreSQL read the
-// whole table when nothing is old.
+// published rows are chosen. Together with the choice, it would make PostgreSQL
+// read the whole table when nothing is old.
 func (s *OutboxSession) DeletePublished(ctx context.Context, retention time.Duration) (more bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	tag, err := s.conn.Exec(ctx, `
 		DELETE FROM outbox
 		WHERE id IN (
 			SELECT id
-			FROM (SELECT id, published_at FROM outbox ORDER BY id LIMIT $1) AS oldest
+			FROM (SELECT id, published_at FROM outbox WHERE published_at IS NOT NULL ORDER BY id LIMIT $1) AS oldest
 			WHERE published_at < now() - $2::interval
 		)`, deleteLimit, retention)
 	if err != nil {
 		return false, fmt.Errorf("deleting old events: %w", err)
 	}
-	return tag.RowsAffected() > 0, nil // an event that was never published can be among the oldest
+	return tag.RowsAffected() > 0, nil // an event that was sent much later than its neighbours can be among them
 }
 
 const backlogQuery = `
@@ -157,7 +162,7 @@ const backlogQuery = `
 
 // Backlog implements outbox.Session.
 func (s *OutboxSession) Backlog(ctx context.Context) (outbox.Backlog, error) {
-	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	var b outbox.Backlog
 	err := s.conn.QueryRow(ctx, backlogQuery, backlogLimit).Scan(&b.Count, &b.OldestAge)
