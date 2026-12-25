@@ -328,6 +328,25 @@ func TestRelayReplacesAFailedSession(t *testing.T) {
 	}
 }
 
+// The database can be read but not written, for example because its disk is
+// full. Every try sends the same message again, so the tries must get rare.
+func TestSentButNeverMarked(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		db, broker := &database{fail: map[string]int{"MarkPublished": 1_000_000}}, &sent{}
+		db.add(messages("a")...)
+		stop := run(t, newRelay(t, db, publishFunc(func(_ context.Context, m Message) error {
+			broker.add(m.ID)
+			return nil
+		})))
+		time.Sleep(10 * time.Minute)
+		stop()
+		if n := len(broker.list()); n < 10 || n > 60 {
+			t.Errorf("the message was sent %d times in 10 minutes, want about 30", n)
+		}
+	})
+}
+
 func TestStandbyTakesOver(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

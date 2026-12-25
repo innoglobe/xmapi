@@ -123,10 +123,10 @@ func (r *Relay) runSession(ctx, work context.Context, retry *backoff) error {
 		if err != nil {
 			return err
 		}
-		retry.reset()
 		if leader {
 			break
 		}
+		retry.reset()
 		if !sleep(ctx, leadInterval) {
 			return nil
 		}
@@ -135,12 +135,16 @@ func (r *Relay) runSession(ctx, work context.Context, retry *backoff) error {
 	r.logger.InfoContext(ctx, "relay is the leader")
 	r.metrics.startLeading()
 	defer r.metrics.stopLeading()
-	return r.lead(ctx, work, s)
+	return r.lead(ctx, work, s, retry)
 }
 
 // lead publishes messages, batch by batch. It returns an error only if the
 // database failed; if the broker fails, the relay stays the leader and waits.
-func (r *Relay) lead(ctx, work context.Context, s Session) error {
+//
+// It resets reconnect only after messages were marked or when none are waiting.
+// If they could be sent but not marked, each new session would send them again,
+// so the sessions must get rare.
+func (r *Relay) lead(ctx, work context.Context, s Session, reconnect *backoff) error {
 	var retry backoff
 	backlog, cleanup := every{interval: backlogInterval}, every{interval: cleanupInterval}
 	for ctx.Err() == nil {
@@ -166,6 +170,7 @@ func (r *Relay) lead(ctx, work context.Context, s Session) error {
 			return err
 		}
 		if len(msgs) == 0 {
+			reconnect.reset()
 			sleep(ctx, r.cfg.PollInterval)
 			continue
 		}
@@ -175,6 +180,7 @@ func (r *Relay) lead(ctx, work context.Context, s Session) error {
 			if err := s.MarkPublished(work, ids); err != nil {
 				return err
 			}
+			reconnect.reset()
 		}
 		if failed == 0 {
 			retry.reset()
