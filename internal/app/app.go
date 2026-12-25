@@ -140,7 +140,7 @@ func (s service) run(ctx context.Context) error {
 	requestCtx, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelRequests()
 
-	readiness := httpapi.NewReadiness(s.pingDatabase)
+	readiness := httpapi.NewReadiness(s.pingDatabase, s.cfg.Database.AcquireTimeout)
 	api := s.newServer(requestCtx, s.api)
 	admin := s.newServer(requestCtx, nil)
 	admin.Handler = httpapi.NewAdminHandler(readiness, s.tel.MetricsHandler(admin.ErrorLog))

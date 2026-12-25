@@ -8,20 +8,23 @@ import (
 	"time"
 )
 
-// readinessTimeout is longer than a request waits for a database connection.
-// A busy database must not look like a missing one.
-const readinessTimeout = time.Second
+// pingTimeout is how long the database may take to answer /readyz, once there is
+// a free connection.
+const pingTimeout = 500 * time.Millisecond
 
 // Readiness tells the load balancer whether to send traffic to this instance.
 // It is ready if the database answers and no shutdown has begun.
 type Readiness struct {
 	pingDatabase func(context.Context) error
+	timeout      time.Duration
 	stopping     atomic.Bool
 }
 
-// NewReadiness returns a Readiness that calls pingDatabase for every probe.
-func NewReadiness(pingDatabase func(context.Context) error) *Readiness {
-	return &Readiness{pingDatabase: pingDatabase}
+// NewReadiness returns a Readiness that calls pingDatabase for every probe. The
+// probe waits longer than acquireTimeout, the time that a request waits for a
+// free connection. So a busy database does not look like a missing one.
+func NewReadiness(pingDatabase func(context.Context) error, acquireTimeout time.Duration) *Readiness {
+	return &Readiness{pingDatabase: pingDatabase, timeout: acquireTimeout + pingTimeout}
 }
 
 // Stop makes /readyz fail from now on. It is called when a shutdown begins.
@@ -39,7 +42,7 @@ func NewAdminHandler(readiness *Readiness, metrics http.Handler) http.Handler {
 			writeStatus(w, http.StatusServiceUnavailable, `{"status":"shutting down"}`)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), readinessTimeout)
+		ctx, cancel := context.WithTimeout(r.Context(), readiness.timeout)
 		defer cancel()
 		if err := readiness.pingDatabase(ctx); err != nil {
 			writeStatus(w, http.StatusServiceUnavailable, `{"status":"database unavailable"}`)

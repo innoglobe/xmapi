@@ -6,17 +6,19 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestAdminHandler(t *testing.T) {
 	t.Parallel()
 	var pingErr error
+	const acquireTimeout = 3 * time.Second
 	readiness := NewReadiness(func(ctx context.Context) error {
-		if _, ok := ctx.Deadline(); !ok {
-			t.Error("the database check has no time limit")
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) <= acquireTimeout {
+			t.Errorf("the database check ends at %v; want a limit that is longer than %v", deadline, acquireTimeout)
 		}
 		return pingErr
-	})
+	}, acquireTimeout)
 	metrics := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "metrics") })
 	h := NewAdminHandler(readiness, metrics)
 
