@@ -44,7 +44,7 @@ func withMiddleware(mux *http.ServeMux, opts Options) http.Handler {
 	// The tracing starts the span before the route is known. RouteMiddleware
 	// adds the route to the span name and to the metrics. It must be inside
 	// everything that copies the request.
-	h := otelhttp.RouteMiddleware(withRouterProblems(mux))
+	h := otelhttp.RouteMiddleware(mux)
 	h = http.MaxBytesHandler(h, maxBodySize)
 	h = limitClients(opts.Limits, opts.Logger, h)
 	h = recoverPanics(opts.Logger, h)

@@ -39,7 +39,23 @@ func (a *api) routes() *http.ServeMux {
 	mux.Handle("GET /v1/companies/{id}", a.handler(a.get)) // also matches HEAD
 	mux.Handle("PATCH /v1/companies/{id}", a.handler(a.withActor(a.patch)))
 	mux.Handle("DELETE /v1/companies/{id}", a.handler(a.withActor(a.delete)))
+	// Everything else. Without these routes the router would answer by itself, as
+	// plain text and not in the format of our other errors.
+	mux.Handle("/v1/companies", a.handler(methodNotAllowed("POST")))
+	mux.Handle("/v1/companies/{id}", a.handler(methodNotAllowed("DELETE, GET, HEAD, PATCH")))
+	mux.Handle("/", a.handler(notFound))
 	return mux
+}
+
+func notFound(http.ResponseWriter, *http.Request) error {
+	return plainProblem(http.StatusNotFound, "There is nothing at this path.")
+}
+
+func methodNotAllowed(allow string) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		w.Header().Set("Allow", allow)
+		return plainProblem(http.StatusMethodNotAllowed, "This path does not support the method "+r.Method+".")
+	}
 }
 
 // handler lets the handlers return their errors, so that only writeError

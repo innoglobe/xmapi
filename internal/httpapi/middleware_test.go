@@ -8,11 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel/codes"
 
+	"github.com/innoglobe/xmapi/internal/company"
+	"github.com/innoglobe/xmapi/internal/company/companytest"
 	"github.com/innoglobe/xmapi/internal/telemetry"
 )
 
@@ -184,25 +187,44 @@ func TestRequestID(t *testing.T) {
 
 func TestRouterProblems(t *testing.T) {
 	t.Parallel()
-	opts, _, _ := newOptions(t)
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /things", func(http.ResponseWriter, *http.Request) {})
-	h := withMiddleware(mux, opts)
+	opts, spans, _ := newOptions(t)
+	h := NewHandler(opts)
 
 	expectProblem(t, get(t, h, "/no%FFpe", nil), problem{
 		Type: "about:blank", Title: "Not Found", Status: 404,
 		Detail: "There is nothing at this path.", Instance: "/no%FFpe",
 	})
-	rec := get(t, h, "/things", nil)
-	expectProblem(t, rec, problem{
-		Type: "about:blank", Title: "Method Not Allowed", Status: 405,
-		Detail: "This path does not support the method GET.", Instance: "/things",
-	})
-	if got := rec.Header().Get("Allow"); got != "POST" {
-		t.Errorf("Allow = %q, want POST", got)
+	// The path must not end up in the span name: it would be unbounded.
+	if ended := spans.Ended(); len(ended) != 1 || ended[0].Name() != "GET /" {
+		t.Errorf("spans = %v, want one named GET /", ended)
 	}
+	expectProblem(t, get(t, h, "/v1/companies", nil), problem{
+		Type: "about:blank", Title: "Method Not Allowed", Status: 405,
+		Detail: "This path does not support the method GET.", Instance: "/v1/companies",
+	})
 	// The router redirects to the clean path, even if nothing is there.
 	if rec := get(t, h, "/a//b", nil); rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/a/b" {
 		t.Errorf("/a//b = %d to %q, want a redirect to /a/b", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+// The Allow header is written by hand, so it has to fit the routes.
+func TestAllowFitsTheRoutes(t *testing.T) {
+	t.Parallel()
+	opts, _, _ := newOptions(t)
+	opts.Companies = company.NewService(companytest.NewStore(), testClock(), testIDs())
+	h := NewHandler(opts)
+	for path, allow := range map[string]string{
+		"/v1/companies":         "POST",
+		"/v1/companies/" + noID: "DELETE, GET, HEAD, PATCH",
+	} {
+		for _, method := range []string{"CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE", "ODD"} {
+			rec := do(t, h, method, path, "")
+			if refused := rec.Code == http.StatusMethodNotAllowed; refused == slices.Contains(strings.Split(allow, ", "), method) {
+				t.Errorf("%s %s = %d, but %q is allowed", method, path, rec.Code, allow)
+			} else if got := rec.Header().Get("Allow"); refused && got != allow {
+				t.Errorf("%s %s: Allow = %q, want %q", method, path, got, allow)
+			}
+		}
 	}
 }

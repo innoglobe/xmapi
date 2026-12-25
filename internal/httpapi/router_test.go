@@ -104,15 +104,3 @@ func TestTracingRecordsRoute(t *testing.T) {
 		t.Error("metrics have no request duration with the route and status")
 	}
 }
-
-func TestHandlerUnknownPath(t *testing.T) {
-	t.Parallel()
-	opts, spans, _ := newOptions(t)
-	if got := get(t, NewHandler(opts), "/nope", nil).Code; got != http.StatusNotFound {
-		t.Errorf("status = %d, want 404", got)
-	}
-	// The path must not end up in the span name: it would be unbounded.
-	if ended := spans.Ended(); len(ended) != 1 || ended[0].Name() != "GET" {
-		t.Errorf("spans = %v, want one named GET", ended)
-	}
-}
