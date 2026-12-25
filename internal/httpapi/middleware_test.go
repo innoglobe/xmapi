@@ -28,6 +28,7 @@ func expectProblem(t *testing.T, rec *httptest.ResponseRecorder, want problem) {
 	if got := rec.Header().Get("Content-Type"); got != "application/problem+json" {
 		t.Errorf("Content-Type = %q", got)
 	}
+	expectNoSniffing(t, rec)
 	var got problem
 	if err := json.Unmarshal(rec.Body.Bytes(), &got, json.RejectUnknownMembers(true)); err != nil {
 		t.Fatalf("%v in %s", err, rec.Body)
