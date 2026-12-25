@@ -33,6 +33,8 @@ curl -i -X DELETE localhost:8080/v1/companies/$ID -H "Authorization: Bearer $TOK
 - **Events:** `make events` prints all events in Kafka, until Ctrl-C.
 - **Traces:** [localhost:16686](http://localhost:16686) shows each request in Jaeger, from HTTP through the database to
   Kafka.
+- **Metrics:** [localhost:3000](http://localhost:3000) shows them in Grafana: requests, errors, durations, waiting
+  events and the database. Grafana starts about 15 seconds after the API.
 - **Check everything at once:** `make smoke` creates and deletes a company and looks for its two events.
 - **Stop:** Ctrl-C, or `make down`. The data stays. `docker compose down -v` deletes it.
 

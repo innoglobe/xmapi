@@ -1,0 +1,8 @@
+# Local development only: collects the metrics of the service for Grafana.
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: xmapi
+    static_configs:
+      - targets: [api:9090]

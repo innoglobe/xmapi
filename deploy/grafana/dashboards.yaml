@@ -1,0 +1,6 @@
+# Tells Grafana to load the dashboards from files.
+apiVersion: 1
+providers:
+  - name: files
+    options:
+      path: /etc/grafana/dashboards
