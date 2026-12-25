@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -189,6 +190,26 @@ func TestAccessLog(t *testing.T) {
 	}
 	if ms, ok := lines[0]["duration_ms"].(float64); !ok || ms < 0 || ms > 10_000 {
 		t.Errorf("duration_ms = %v", lines[0]["duration_ms"])
+	}
+}
+
+// Only a failure of the service is an error. Otherwise, everybody could fill the
+// log with errors by sending bad requests.
+func TestAccessLogLevel(t *testing.T) {
+	t.Parallel()
+	for status, want := range map[int]string{200: "INFO", 304: "INFO", 401: "INFO", 404: "INFO", 499: "INFO", 500: "ERROR", 503: "ERROR"} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			opts, _, _ := newOptions(t)
+			var logs bytes.Buffer
+			opts.Logger = telemetry.NewLogger(&logs, slog.LevelInfo)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+			get(t, withMiddleware(mux, opts), "/", nil)
+			if lines := logLines(t, &logs, "request"); len(lines) != 1 || lines[0]["level"] != want {
+				t.Errorf("log = %v, want one line with level %s", lines, want)
+			}
+		})
 	}
 }
 

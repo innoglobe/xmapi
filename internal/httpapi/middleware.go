@@ -102,7 +102,12 @@ func logAccess(logger *slog.Logger, proxies ratelimit.Proxies, next http.Handler
 			if actor != "" {
 				attrs = append(attrs, slog.String("actor", actor))
 			}
-			logger.LogAttrs(ctx, slog.LevelInfo, "request", attrs...)
+			// A refused request (4xx) is a mistake of the client, not an error here.
+			level := slog.LevelInfo
+			if rec.status >= http.StatusInternalServerError {
+				level = slog.LevelError
+			}
+			logger.LogAttrs(ctx, level, "request", attrs...)
 		}()
 		next.ServeHTTP(rec, r.WithContext(ctx))
 	})
