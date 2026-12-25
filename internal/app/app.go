@@ -165,6 +165,7 @@ func (s service) run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 	case runErr = <-failed:
+		s.logger.ErrorContext(ctx, "a server has stopped by itself", slog.Any("error", runErr))
 	}
 
 	// From here on ctx may be cancelled, but the shutdown still needs time.
@@ -228,15 +229,19 @@ func closeInTime(ctx context.Context, logger *slog.Logger, closePool func()) {
 
 // stopAPI waits for the requests in progress. When the time is up it cancels
 // their context, so that they stop their work, and closes the connections.
+//
+// That is not an error. Our own work takes less time, as the configuration makes
+// sure, so what is left are clients that send or read too slowly.
 func (s service) stopAPI(ctx context.Context, api *http.Server, cancelRequests context.CancelFunc) error {
-	ctx, cancel := context.WithTimeout(ctx, s.cfg.Shutdown.HTTPTimeout)
+	waitCtx, cancel := context.WithTimeout(ctx, s.cfg.Shutdown.HTTPTimeout)
 	defer cancel()
-	err := api.Shutdown(ctx)
-	if err == nil {
-		return nil
+	err := api.Shutdown(waitCtx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return err
 	}
+	s.logger.WarnContext(ctx, "some clients were too slow, so their connections are closed")
 	cancelRequests()
-	return errors.Join(fmt.Errorf("waiting for requests in progress: %w", err), api.Close())
+	return api.Close()
 }
 
 func (s service) newServer(requestCtx context.Context, h http.Handler) *http.Server {

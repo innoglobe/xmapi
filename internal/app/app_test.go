@@ -63,6 +63,8 @@ type running struct {
 	apiURL, adminURL string
 	stop             context.CancelFunc // what SIGTERM does
 	done             chan error         // receives the result of run
+	api, admin       net.Listener
+	tel              *telemetry.Telemetry
 	logs             *syncBuffer
 	db               *fakeDatabase
 }
@@ -111,6 +113,9 @@ func startWithRelay(t *testing.T, cfg config.Config, api http.HandlerFunc, relay
 		adminURL: "http://" + s.adminListener.Addr().String(),
 		stop:     stop,
 		done:     done,
+		api:      s.apiListener,
+		admin:    s.adminListener,
+		tel:      tel,
 		logs:     logs,
 		db:       db,
 	}
@@ -271,6 +276,8 @@ func TestDrainKeepsServing(t *testing.T) {
 	}
 }
 
+// Our own work never takes this long, so the client is too slow. That does not
+// make the stop a failure.
 func TestShutdownCancelsSlowRequests(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -286,8 +293,67 @@ func TestShutdownCancelsSlowRequests(t *testing.T) {
 	receive(t, started, "the request")
 	svc.stop()
 	receive(t, cancelled, "the request to be cancelled")
-	if err := receive(t, svc.done, "the shutdown"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("run = %v, want context.DeadlineExceeded", err)
+	if err := receive(t, svc.done, "the shutdown"); err != nil {
+		t.Errorf("run = %v, want nil", err)
+	}
+	if !strings.Contains(svc.logs.String(), "too slow") {
+		t.Errorf("the log does not mention the slow client:\n%s", svc.logs)
+	}
+}
+
+// A service without one of its servers is useless, so it must end and say why.
+func TestFailedServerStopsTheService(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"api", "admin"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			svc := start(t, testConfig(t), nil)
+			waitForStatus(t, svc.adminURL+"/readyz", http.StatusOK)
+			_ = map[string]net.Listener{"api": svc.api, "admin": svc.admin}[name].Close()
+			if err := receive(t, svc.done, "the end"); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("run = %v, want the reason", err)
+			}
+			if !strings.Contains(svc.logs.String(), name+" server: ") {
+				t.Errorf("the reason is not in the log:\n%s", svc.logs)
+			}
+		})
+	}
+}
+
+// The end of the service is when its last spans are sent. Here the collector
+// does not answer, which must neither go unnoticed nor count as a failure.
+func TestShutdownSendsTheLastSpans(t *testing.T) {
+	t.Parallel()
+	collector := listen(t)
+	defer collector.Close()
+	cfg := testConfig(t)
+	cfg.Shutdown.TelemetryTimeout = 100 * time.Millisecond
+	cfg.Telemetry = config.Telemetry{OTLPEndpoint: collector.Addr().String(), OTLPInsecure: true, SampleRatio: 1}
+	svc := start(t, cfg, nil)
+	_, span := svc.tel.TracerProvider().Tracer("test").Start(t.Context(), "last")
+	span.End()
+	svc.stop()
+	if err := receive(t, svc.done, "the shutdown"); err != nil {
+		t.Errorf("run = %v, want nil", err)
+	}
+	if !strings.Contains(svc.logs.String(), "some telemetry was lost") {
+		t.Errorf("the lost span is not in the log:\n%s", svc.logs)
+	}
+}
+
+// Without these limits, a client that does nothing could keep a connection for
+// ever.
+func TestServerLimits(t *testing.T) {
+	t.Parallel()
+	limits := config.HTTP{ReadHeaderTimeout: 1, ReadTimeout: 2, WriteTimeout: 3, IdleTimeout: 4, MaxHeaderBytes: 5}
+	s := service{cfg: config.Config{HTTP: limits}, logger: slog.New(slog.DiscardHandler)}
+	srv := s.newServer(t.Context(), nil)
+	got := config.HTTP{
+		ReadHeaderTimeout: srv.ReadHeaderTimeout, ReadTimeout: srv.ReadTimeout, WriteTimeout: srv.WriteTimeout,
+		IdleTimeout: srv.IdleTimeout, MaxHeaderBytes: srv.MaxHeaderBytes,
+	}
+	if got != limits {
+		t.Errorf("limits = %+v, want %+v", got, limits)
 	}
 }
 
@@ -323,6 +389,46 @@ func TestServe(t *testing.T) {
 	// Cancelling this early may also stop the start itself, which is fine.
 	if err := receive(t, done, "Serve"); err != nil && !errors.Is(err, context.Canceled) {
 		t.Errorf("Serve = %v", err)
+	}
+}
+
+// The database does not answer. One request waits for it, which is all that the
+// configuration allows, so the others are refused at once.
+func TestServeUsesTheLimitOfTheConfig(t *testing.T) {
+	t.Parallel()
+	silent := listen(t)
+	defer silent.Close()
+	cfg := testConfig(t)
+	cfg.HTTP.MaxInFlight = 1
+	cfg.Database.Port = silent.Addr().(*net.TCPAddr).Port //nolint:errcheck,forcetypeassert // it listens on TCP
+	cfg.Database.AcquireTimeout = 2 * time.Second
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done, logs := make(chan error, 1), &syncBuffer{}
+	go func() { done <- Serve(ctx, cfg, Parts{API: true}, "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
+	apiAddr, _ := waitForAddrs(t, logs)
+
+	const requests = 5
+	took := make(chan time.Duration, requests)
+	for range requests {
+		go func() {
+			start := time.Now()
+			get(t.Context(), "http://"+apiAddr+"/v1/companies/00000000-0000-0000-0000-0000000000ff")
+			took <- time.Since(start)
+		}()
+	}
+	refused := 0
+	for range requests {
+		if receive(t, took, "the answer") < time.Second {
+			refused++
+		}
+	}
+	if refused != requests-1 {
+		t.Errorf("%d of %d requests were refused at once, want all but one", refused, requests)
+	}
+	stop()
+	if err := receive(t, done, "the shutdown"); err != nil {
+		t.Errorf("Serve = %v, want nil", err)
 	}
 }
 
