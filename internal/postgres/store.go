@@ -52,16 +52,12 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (company.Company, error) 
 // Create implements company.Store.
 func (s *Store) Create(ctx context.Context, c company.Company, ev company.Event) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+		return s.changeWithEvent(ctx, tx, ev, `
 			INSERT INTO companies (id, name, name_key, description, employees, registered, type,
 				version, created_at, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 			c.ID, c.Name.String(), c.Name.Key(), nullable(c.Description.String()), c.Employees.Int64(),
 			c.Registered, c.Type.String(), c.Version, c.CreatedAt, c.UpdatedAt)
-		if err != nil {
-			return err
-		}
-		return s.insertEvent(ctx, tx, ev)
 	})
 }
 
@@ -85,17 +81,13 @@ func (s *Store) Update(
 			return nil
 		}
 		result = next
-		_, err = tx.Exec(ctx, `
+		return s.changeWithEvent(ctx, tx, ev, `
 			UPDATE companies
 			SET name = $2, name_key = $3, description = $4, employees = $5, registered = $6,
 				type = $7, version = $8, updated_at = $9
 			WHERE id = $1`,
 			id, next.Name.String(), next.Name.Key(), nullable(next.Description.String()), next.Employees.Int64(),
 			next.Registered, next.Type.String(), next.Version, next.UpdatedAt)
-		if err != nil {
-			return err
-		}
-		return s.insertEvent(ctx, tx, ev)
 	})
 	if err != nil {
 		return company.Company{}, err
@@ -114,10 +106,7 @@ func (s *Store) Delete(ctx context.Context, id uuid.UUID, fn func(company.Compan
 		if err != nil {
 			return domainError{err}
 		}
-		if _, err := tx.Exec(ctx, "DELETE FROM companies WHERE id = $1", id); err != nil {
-			return err
-		}
-		return s.insertEvent(ctx, tx, ev)
+		return s.changeWithEvent(ctx, tx, ev, "DELETE FROM companies WHERE id = $1", id)
 	})
 }
 
