@@ -4,8 +4,11 @@ package postgres
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/innoglobe/xmapi/internal/config"
 	"github.com/innoglobe/xmapi/internal/outbox"
@@ -33,7 +36,7 @@ func tryLead(t *testing.T, s *OutboxSession) bool {
 
 func pendingIDs(t *testing.T, s *OutboxSession, limit int) []int64 {
 	t.Helper()
-	msgs, err := s.Pending(t.Context(), limit)
+	msgs, err := s.Pending(t.Context(), nil, limit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +98,7 @@ func TestPendingAndMarkPublished(t *testing.T) {
 	testenv.Exec(t, conn, insertEvents, 5)
 	testenv.Exec(t, conn, "UPDATE outbox SET traceparent = 'parent', tracestate = 'state' WHERE id = 2")
 
-	msgs, err := s.Pending(t.Context(), 2)
+	msgs, err := s.Pending(t.Context(), nil, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +129,11 @@ func TestPendingAndMarkPublished(t *testing.T) {
 	}
 	if got, want := pendingIDs(t, s, 10), []int64{2, 5}; !slices.Equal(got, want) {
 		t.Errorf("pending = %v, want %v", got, want)
+	}
+	// The limit counts only what is left.
+	msgs, err = s.Pending(t.Context(), []string{"key 1", "key 2"}, 1)
+	if err != nil || len(msgs) != 1 || msgs[0].ID != 5 {
+		t.Errorf("Pending without key 2 = %+v, %v; want message 5", msgs, err)
 	}
 }
 
@@ -188,5 +196,20 @@ func TestBacklog(t *testing.T) {
 	b, err := s.Backlog(t.Context())
 	if err != nil || b.Count != 2 || b.OldestAge < time.Hour || b.OldestAge > time.Hour+time.Minute {
 		t.Errorf("Backlog = %+v, %v; want 2 events and about an hour", b, err)
+	}
+	// Counting millions of events would take longer than the query may.
+	testenv.Exec(t, conn, "DELETE FROM outbox")
+	testenv.Exec(t, conn, insertEvents, 10_001)
+	if b, err = s.Backlog(t.Context()); err != nil || b.Count != 10_000 {
+		t.Errorf("Backlog = %+v, %v; want the count to end at 10000", b, err)
+	}
+	// With a sort, PostgreSQL would read all of them in spite of the limit.
+	rows, err := s.conn.Query(t.Context(), "EXPLAIN "+backlogQuery, backlogLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if text := strings.Join(plan, "\n"); err != nil || !strings.Contains(text, "outbox_pending_idx") || strings.Contains(text, "Sort") {
+		t.Errorf("the backlog is counted like this, %v:\n%s", err, text)
 	}
 }

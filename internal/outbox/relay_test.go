@@ -2,12 +2,16 @@ package outbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -42,6 +46,7 @@ func (d *database) add(msgs ...Message) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.waiting = append(d.waiting, msgs...)
+	slices.SortFunc(d.waiting, func(a, b Message) int { return cmp.Compare(a.ID, b.ID) })
 }
 
 // state is a copy that a test can read while the relay is running.
@@ -91,13 +96,14 @@ func (s *session) TryLead(context.Context) (bool, error) {
 	return s.db.leader == s, nil
 }
 
-func (s *session) Pending(_ context.Context, limit int) ([]Message, error) {
+func (s *session) Pending(_ context.Context, skip []string, limit int) ([]Message, error) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	if s.db.failing("Pending") {
 		return nil, errDown
 	}
-	return slices.Clone(s.db.waiting[:min(limit, len(s.db.waiting))]), nil
+	msgs := slices.DeleteFunc(slices.Clone(s.db.waiting), func(m Message) bool { return slices.Contains(skip, m.Key) })
+	return msgs[:min(limit, len(msgs))], nil
 }
 
 func (s *session) MarkPublished(ctx context.Context, ids []int64) ([]time.Duration, error) {
@@ -286,6 +292,18 @@ func TestRelaySurvivesALongBrokerOutage(t *testing.T) {
 		if got.connects != 1 {
 			t.Errorf("connected %d times, want the relay to keep its session", got.connects)
 		}
+
+		// The long waits are over: a short failure costs only a short time.
+		recovered.Store(false)
+		db.add(Message{ID: 2, Key: "a"})
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		recovered.Store(true)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if db.state().waiting != 0 {
+			t.Error("a new message was not published one second after a short failure")
+		}
 		stop()
 	})
 }
@@ -309,7 +327,10 @@ func TestLogSaysWhenTheRelayTriesAgain(t *testing.T) {
 
 func TestRelayReplacesAFailedSession(t *testing.T) {
 	t.Parallel()
-	for _, method := range []string{"connect", "TryLead", "Backlog", "DeletePublished", "Pending", "MarkPublished"} {
+	for method, connects := range map[string]int{
+		"connect": 4, "TryLead": 4, "Pending": 4, "MarkPublished": 4,
+		"Backlog": 2, "DeletePublished": 2, // the next try is later
+	} {
 		t.Run(method, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
@@ -318,13 +339,240 @@ func TestRelayReplacesAFailedSession(t *testing.T) {
 				stop := run(t, newRelay(t, db, publishFunc(func(context.Context, Message) error { return nil })))
 				time.Sleep(time.Second)
 				synctest.Wait()
-				if got := db.state(); got.waiting != 0 || got.connects != 4 || got.open != 1 {
-					t.Errorf("%d messages wait, %d connects, %d open sessions; want 0, 4 and 1",
-						got.waiting, got.connects, got.open)
+				if got := db.state(); got.waiting != 0 || got.connects != connects || got.open != 1 {
+					t.Errorf("%d messages wait, %d connects, %d open sessions; want 0, %d and 1",
+						got.waiting, got.connects, got.open, connects)
 				}
 				stop()
 			})
 		})
+	}
+}
+
+// A connection that breaks now and then is normal. If the relay had nothing to
+// do in between, it must still not wait longer every time.
+func TestIdleRelayConnectsAgainQuickly(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		db := &database{fail: map[string]int{}}
+		stop := run(t, newRelay(t, db, publishFunc(nil)))
+		for i := range 20 {
+			time.Sleep(time.Minute)
+			db.mu.Lock()
+			db.fail["Pending"] = 1
+			db.mu.Unlock()
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if got := db.state(); got.connects != i+2 || got.open != 1 {
+				t.Fatalf("failure %d: %d connects, %d open sessions; want %d and 1", i+1, got.connects, got.open, i+2)
+			}
+		}
+		stop()
+	})
+}
+
+// Measuring and cleaning up are less important than the events.
+func TestMaintenanceNeverStopsTheEvents(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{"Backlog", "DeletePublished"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				db := &database{fail: map[string]int{method: 1_000_000}}
+				stop := run(t, newRelay(t, db, publishFunc(func(context.Context, Message) error { return nil })))
+				for id := range int64(600) {
+					db.add(Message{ID: id, Key: "a"})
+					time.Sleep(time.Second)
+					synctest.Wait()
+					if db.state().waiting != 0 {
+						t.Fatalf("message %d waits for more than a second", id)
+					}
+				}
+				stop()
+				if n := db.state().connects; n > 61 {
+					t.Errorf("%d connects in 10 minutes, want at most one for each try", n)
+				}
+			})
+		})
+	}
+}
+
+// partitions is a Publisher for a broker that may have lost some partitions. It
+// waits as long as a real one for the messages that it cannot send.
+type partitions struct {
+	sent
+	lost [4]atomic.Bool
+}
+
+func partition(key string) int { return int(key[0]) % 4 }
+
+func (p *partitions) Publish(_ context.Context, msgs []Message) []error {
+	errs := make([]error, len(msgs))
+	for i, m := range msgs {
+		if p.lost[partition(m.Key)].Load() {
+			errs[i] = errDown
+		} else {
+			p.add(m.ID)
+		}
+	}
+	if slices.Contains(errs, errDown) {
+		time.Sleep(10 * time.Second)
+	}
+	return errs
+}
+
+// The messages of a lost partition fill many batches. The others must pass them.
+func TestLostPartitionDoesNotHoldUpTheOthers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		db, broker := &database{}, &partitions{}
+		const lost = 30
+		for id := range int64(lost) {
+			db.add(Message{ID: id, Key: "a" + strconv.FormatInt(id, 10)})
+		}
+		broker.lost[partition("a")].Store(true)
+		stop := run(t, newRelay(t, db, broker))
+		time.Sleep(10 * time.Minute) // the relay gets to know them, three at a time
+
+		var slowest time.Duration
+		for id := int64(lost); id < 1000; id++ {
+			db.add(Message{ID: id, Key: "b"})
+			start := time.Now()
+			for db.state().waiting > lost && time.Since(start) < time.Minute {
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+			}
+			slowest = max(slowest, time.Since(start))
+		}
+		if slowest > 11*time.Second {
+			t.Errorf("a message waited %v, want at most one time limit of the broker", slowest)
+		}
+
+		broker.lost[partition("a")].Store(false)
+		time.Sleep(maxBackoff + 11*time.Second)
+		synctest.Wait()
+		if n := db.state().waiting; n != 0 {
+			t.Errorf("%d messages still wait after the partition is back", n)
+		}
+		stop()
+	})
+}
+
+// Kafka is down for an hour and refuses everything at once. Meanwhile a lot of
+// messages wait, but the relay must not try one batch right after the other.
+func TestOutageWithManyMessages(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		db := &database{}
+		for id := range int64(2000) {
+			db.add(Message{ID: id, Key: strconv.FormatInt(id, 10)})
+		}
+		var tries atomic.Int64
+		var recovered atomic.Bool
+		stop := run(t, newRelay(t, db, publishFunc(func(context.Context, Message) error {
+			tries.Add(1)
+			if recovered.Load() {
+				return nil
+			}
+			return errDown
+		})))
+		time.Sleep(time.Hour)
+		if batches := tries.Load() / 3; batches > 600 { // two for each wait
+			t.Errorf("%d batches in one hour, want at most 600", batches)
+		}
+		recovered.Store(true)
+		time.Sleep(maxBackoff)
+		synctest.Wait()
+		if n := db.state().waiting; n != 0 {
+			t.Errorf("%d messages still wait after the outage", n)
+		}
+		stop()
+	})
+}
+
+// Two partitions are lost and one comes back. Meanwhile every batch has a new
+// message that fails and one that gets through.
+func TestLostPartitionDoesNotHideAnotherOne(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		db, broker := &database{}, &partitions{}
+		broker.lost[partition("a")].Store(true)
+		broker.lost[partition("b")].Store(true)
+		db.add(messages("a1", "a2", "a3", "b")...)
+		stop := run(t, newRelay(t, db, broker))
+		time.Sleep(time.Minute)
+		broker.lost[partition("b")].Store(false)
+		for id := range int64(600) {
+			db.add(Message{ID: 100 + 2*id, Key: "a" + strconv.FormatInt(id, 10)}, Message{ID: 101 + 2*id, Key: "c"})
+			time.Sleep(time.Second)
+		}
+		synctest.Wait()
+		if got := db.state().marked; !slices.Contains(got, 4) {
+			t.Errorf("marked %v, want message 4 too", got)
+		}
+		stop()
+	})
+}
+
+// Partitions fail and come back, connections break and commits are late, all at
+// random. Every message must get out, and the first time in order of its key.
+func TestOrderWithRandomFailures(t *testing.T) {
+	t.Parallel()
+	for seed := range uint64(100) {
+		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) { checkOrder(t, rand.New(rand.NewPCG(seed, 0))) }) //nolint:gosec // a test must repeat
+		})
+	}
+}
+
+func checkOrder(t *testing.T, rng *rand.Rand) {
+	t.Helper()
+	db, broker := &database{fail: map[string]int{}}, &partitions{}
+	stop := run(t, newRelay(t, db, broker))
+	keys := map[int64]string{}
+	uncommitted := map[string]Message{} // a company is locked until its change is committed
+	for id := range int64(300) {
+		switch rng.IntN(20) {
+		case 0:
+			p := &broker.lost[rng.IntN(len(broker.lost))]
+			p.Store(!p.Load())
+		case 1:
+			db.mu.Lock()
+			db.fail[[]string{"Pending", "MarkPublished", "Backlog"}[rng.IntN(3)]]++
+			db.mu.Unlock()
+		}
+		key := "abcdefghijkl"[rng.IntN(12):][:1]
+		if late, ok := uncommitted[key]; ok {
+			db.add(late)
+			delete(uncommitted, key)
+		}
+		keys[id] = key
+		if m := (Message{ID: id, Key: key}); rng.IntN(4) == 0 {
+			uncommitted[key] = m
+		} else {
+			db.add(m)
+		}
+		time.Sleep(rng.N(2 * time.Second))
+	}
+	db.add(slices.Collect(maps.Values(uncommitted))...)
+	for i := range broker.lost {
+		broker.lost[i].Store(false)
+	}
+	time.Sleep(5 * time.Minute)
+	stop()
+
+	last, seen := map[string]int64{}, map[int64]bool{}
+	for _, id := range broker.list() {
+		if key := keys[id]; !seen[id] {
+			if previous, ok := last[key]; ok && previous > id {
+				t.Errorf("key %s: message %d was sent after %d", key, id, previous)
+			}
+			seen[id], last[key] = true, id
+		}
+	}
+	if len(seen) != len(keys) || db.state().waiting != 0 {
+		t.Errorf("%d of %d messages were sent, %d still wait", len(seen), len(keys), db.state().waiting)
 	}
 }
 
@@ -391,8 +639,8 @@ func TestStopLetsTheBatchFinish(t *testing.T) {
 		if took := time.Since(start); took != 3*time.Second {
 			t.Errorf("stopping took %v, want the 3s of the first batch", took)
 		}
-		if got, want := db.state(), []int64{1, 2, 3}; !slices.Equal(got.marked, want) || got.open != 0 {
-			t.Errorf("marked %v, %d open sessions; want %v and none", got.marked, got.open, want)
+		if got, want := db.state(), []int64{1, 2, 3}; !slices.Equal(got.marked, want) || got.open != 0 || len(got.cleanups) != 0 {
+			t.Errorf("marked %v, %d open sessions, %d cleanups; want %v and none", got.marked, got.open, len(got.cleanups), want)
 		}
 	})
 }
@@ -536,25 +784,21 @@ func TestSplit(t *testing.T) {
 	t.Parallel()
 	first, second := errors.New("first"), errors.New("second")
 	tests := []struct {
-		name       string
-		keys       []string
-		errs       []error
-		published  []int64
-		failed     int
-		firstCause error
+		name string
+		keys []string
+		errs []error
+		want result
 	}{
-		{"all confirmed", []string{"a", "b", "a"}, []error{nil, nil, nil}, []int64{1, 2, 3}, 0, nil},
-		{"all failed", []string{"a", "b"}, []error{first, second}, nil, 2, first},
-		{"later one of the same key", []string{"a", "a", "a"}, []error{nil, first, nil}, []int64{1}, 1, first},
-		{"other keys go on", []string{"a", "b", "a", "b"}, []error{first, nil, nil, nil}, []int64{2, 4}, 1, first},
+		{"all confirmed", []string{"a", "b", "a"}, []error{nil, nil, nil}, result{published: []int64{1, 2, 3}}},
+		{"all failed", []string{"a", "b", "a"}, []error{first, second, second}, result{[]int64{}, []string{"a", "b"}, 3, first}},
+		{"later one of the same key", []string{"a", "a", "a"}, []error{nil, first, nil}, result{[]int64{1}, []string{"a"}, 1, first}},
+		{"other keys go on", []string{"a", "b", "a", "b"}, []error{first, nil, nil, nil}, result{[]int64{2, 4}, []string{"a"}, 1, first}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			published, failed, cause := split(messages(tt.keys...), tt.errs)
-			if !slices.Equal(published, tt.published) || failed != tt.failed || !errors.Is(cause, tt.firstCause) {
-				t.Errorf("split = %v, %d, %v; want %v, %d, %v",
-					published, failed, cause, tt.published, tt.failed, tt.firstCause)
+			if got := split(messages(tt.keys...), tt.errs); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("split = %+v, want %+v", got, tt.want)
 			}
 		})
 	}

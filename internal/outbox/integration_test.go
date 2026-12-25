@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -429,14 +430,17 @@ func TestStopWhileKafkaHangs(t *testing.T) { //nolint:paralleltest // the other 
 	}
 }
 
-// Both events are in one batch, but only the second one can be sent.
+// More events than fit into a batch cannot be sent. The last one can, and must
+// not wait for them.
 func TestTopicIsMissing(t *testing.T) {
 	t.Parallel()
 	cfg, key := database.NewDatabase(t), uuid.NewV7().String()
 	topic, otherKey := "missing-"+key, uuid.NewV7().String()
 	publisher := watchedPublisher{newPublisher(t, nooptrace.NewTracerProvider()), make(chan struct{}, 1)}
 	conn := testenv.Connect(t, cfg)
-	testenv.Exec(t, conn, insertEvent, topic, key)
+	for i := range 12 {
+		testenv.Exec(t, conn, insertEvent, topic, key+strconv.Itoa(i))
+	}
 	testenv.Exec(t, conn, insertEvent, companyTopic, otherKey)
 
 	startRelay(t, connectTo(cfg), publisher)
@@ -445,7 +449,9 @@ func TestTopicIsMissing(t *testing.T) {
 	if err := broker.CreateTopic(t.Context(), topic); err != nil {
 		t.Fatal(err)
 	}
-	readKey(t, topic, key, 1)
+	for i := range 12 {
+		readKey(t, topic, key+strconv.Itoa(i), 1)
+	}
 }
 
 // crashingSession belongs to a relay that dies at the worst moment: Kafka has

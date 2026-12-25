@@ -24,6 +24,10 @@ const (
 
 	// deleteLimit is how many old events one call looks at.
 	deleteLimit = 1000
+
+	// backlogLimit is where the count of the backlog ends. After a long outage of
+	// Kafka, counting everything could take longer than sessionTimeout.
+	backlogLimit = 10_000
 )
 
 // OutboxSession is the outbox.Session in PostgreSQL. It has its own connection
@@ -49,6 +53,10 @@ func OpenOutboxSession(ctx context.Context, cfg config.Database) (*OutboxSession
 		"tcp_keepalives_interval": "5",
 		"tcp_keepalives_count":    "3",
 		"tcp_user_timeout":        "15000",
+		// All queries of the relay can read their rows in order from an index. When
+		// the outbox grows fast, PostgreSQL does not know its size yet, and would
+		// sometimes read and sort all of it instead.
+		"enable_sort": "off",
 	})
 	// On a standby the relay could read events and send them, but not mark them.
 	connConfig.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
@@ -81,15 +89,18 @@ func (s *OutboxSession) TryLead(ctx context.Context) (bool, error) {
 // Pending implements outbox.Session. It always starts from the oldest event and
 // does not remember a position: an event can be committed after one with a
 // higher ID, and would then be skipped.
-func (s *OutboxSession) Pending(ctx context.Context, limit int) ([]outbox.Message, error) {
+//
+// The subquery makes PostgreSQL look up the keys in a hash table. With <> ALL it
+// would compare each event with each key.
+func (s *OutboxSession) Pending(ctx context.Context, skip []string, limit int) ([]outbox.Message, error) {
 	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
 	defer cancel()
 	rows, err := s.conn.Query(ctx, `
 		SELECT id, topic, msg_key, payload, coalesce(traceparent, ''), coalesce(tracestate, '')
 		FROM outbox
-		WHERE published_at IS NULL
+		WHERE published_at IS NULL AND msg_key NOT IN (SELECT unnest($1::text[]))
 		ORDER BY id
-		LIMIT $1`, limit)
+		LIMIT $2`, skip, limit)
 	if err != nil {
 		return nil, fmt.Errorf("reading pending events: %w", err)
 	}
@@ -139,15 +150,17 @@ func (s *OutboxSession) DeletePublished(ctx context.Context, retention time.Dura
 	return tag.RowsAffected() > 0, nil // an event that was never published can be among the oldest
 }
 
+const backlogQuery = `
+	SELECT
+		(SELECT count(*) FROM (SELECT FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT $1) AS waiting),
+		coalesce(now() - (SELECT created_at FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT 1), '0')`
+
 // Backlog implements outbox.Session.
 func (s *OutboxSession) Backlog(ctx context.Context) (outbox.Backlog, error) {
 	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
 	defer cancel()
 	var b outbox.Backlog
-	err := s.conn.QueryRow(ctx, `
-		SELECT count(*), coalesce(now() - min(created_at), '0')
-		FROM outbox
-		WHERE published_at IS NULL`).Scan(&b.Count, &b.OldestAge)
+	err := s.conn.QueryRow(ctx, backlogQuery, backlogLimit).Scan(&b.Count, &b.OldestAge)
 	if err != nil {
 		return outbox.Backlog{}, fmt.Errorf("measuring the backlog: %w", err)
 	}

@@ -36,7 +36,7 @@ func newMetrics(mp metric.MeterProvider) (*metrics, error) {
 	leader, err3 := meter.Int64ObservableGauge("outbox.relay.leader",
 		metric.WithDescription("1 if this relay is the leader, 0 if it waits"))
 	pending, err4 := meter.Int64ObservableGauge("outbox.pending",
-		metric.WithDescription("Events that wait to be published; only from the leader"))
+		metric.WithDescription("Events that wait to be published, counted up to 10000; only from the leader"))
 	oldest, err5 := meter.Float64ObservableGauge("outbox.oldest_pending_age", metric.WithUnit("s"),
 		metric.WithDescription("How long the oldest event has been waiting; only from the leader"))
 	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {

@@ -109,7 +109,8 @@ Each answer also has `version`, `createdAt` and `updatedAt`.
 
 The API never talks to Kafka. It saves the change and its event in the same transaction, so there is never one without
 the other. The relay reads the waiting events and sends them. If Kafka is down, the API keeps working and the events
-wait.
+wait. If only some events cannot be sent, for example because one partition is down, the other companies' events still
+go out.
 
 **What consumers can rely on**
 
