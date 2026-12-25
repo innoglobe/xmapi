@@ -373,8 +373,22 @@ func TestFailover(t *testing.T) {
 		t.Error("the relay uses a database in which it cannot mark events")
 	}
 
+	// Reads still work, so the changes must not take their connections all the time.
+	before := s.pool.Stat().NewConnsCount()
+	for range 100 {
+		expectUnavailable(t, "Create", s.Create(t.Context(), other, companytest.Event(other, company.Created)))
+	}
+	if n := s.pool.Stat().NewConnsCount() - before; n > 10 {
+		t.Errorf("100 changes that failed opened %d connections", n)
+	}
+
 	testenv.Exec(t, admin, "ALTER DATABASE "+cfg.Name+" RESET default_transaction_read_only")
-	if err := s.Create(t.Context(), other, companytest.Event(other, company.Created)); err != nil {
+	deadline := time.Now().Add(5 * time.Second)
+	for err = company.ErrUnavailable; errors.Is(err, company.ErrUnavailable) && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		err = s.Create(t.Context(), other, companytest.Event(other, company.Created))
+	}
+	if err != nil {
 		t.Errorf("Create on the new primary = %v", err)
 	}
 }

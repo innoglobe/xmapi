@@ -50,14 +50,15 @@ func isTemporary(code string) bool {
 	switch code {
 	case "55P03", // lock_not_available, from lock_timeout
 		"40P01", // deadlock_detected
+		"40001", // serialization_failure, from a standby
 		"57014", // query_canceled, from statement_timeout
-		"53300", // too_many_connections
 		"57P01", // admin_shutdown
 		"57P02", // crash_shutdown
 		"57P03", // cannot_connect_now, while the server starts
 		readOnly:
 		return true
 	default:
-		return strings.HasPrefix(code, "08") // connection exceptions
+		return strings.HasPrefix(code, "08") || // connection exceptions
+			strings.HasPrefix(code, "53") // no connection, memory or disk space left
 	}
 }

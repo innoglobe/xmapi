@@ -8,6 +8,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/metric"
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
@@ -72,6 +73,15 @@ func TestStoreWithoutDatabase(t *testing.T) {
 	}
 	if err := s.Create(t.Context(), company.Company{}, company.Event{}); !errors.Is(err, company.ErrUnavailable) {
 		t.Errorf("Create = %v, want ErrUnavailable", err)
+	}
+}
+
+// Without this limit, connecting to a machine that does not answer takes minutes.
+func TestConnectTimeout(t *testing.T) {
+	t.Parallel()
+	cfg, err := pgx.ParseConfig(connString(unreachable()))
+	if err != nil || cfg.ConnectTimeout != 5*time.Second {
+		t.Errorf("ConnectTimeout = %v, %v; want 5s", cfg.ConnectTimeout, err)
 	}
 }
 

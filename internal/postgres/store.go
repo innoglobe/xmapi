@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/propagation"
+	"golang.org/x/time/rate"
 
 	"github.com/innoglobe/xmapi/internal/company"
 	"github.com/innoglobe/xmapi/internal/config"
@@ -21,6 +23,7 @@ type Store struct {
 	cfg        config.Database
 	topic      string
 	propagator propagation.TextMapPropagator
+	reset      *rate.Sometimes // limits how often all connections are replaced
 }
 
 var _ company.Store = (*Store)(nil)
@@ -31,7 +34,10 @@ var _ company.Store = (*Store)(nil)
 func NewStore(
 	pool *pgxpool.Pool, cfg config.Database, topic string, propagator propagation.TextMapPropagator,
 ) *Store {
-	return &Store{pool: pool, cfg: cfg, topic: topic, propagator: propagator}
+	return &Store{
+		pool: pool, cfg: cfg, topic: topic, propagator: propagator,
+		reset: &rate.Sometimes{Interval: time.Second},
+	}
 }
 
 // Get implements company.Store.
@@ -133,8 +139,9 @@ func (s *Store) inTx(ctx context.Context, fn func(context.Context, pgx.Tx) error
 	}
 	if isReadOnly(err) {
 		// The other connections, also those of the reads, are to the same server.
-		// New ones find the new primary.
-		s.pool.Reset()
+		// New ones find the new primary, but maybe only after some time. Until
+		// then, not every change that fails may close the connections of the reads.
+		s.reset.Do(s.pool.Reset)
 	}
 	return translate(ctx, err, conn.Conn().IsClosed())
 }
