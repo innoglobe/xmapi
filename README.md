@@ -94,8 +94,9 @@ Each answer also has `version`, `createdAt` and `updatedAt`.
 
 - **Versions:** each company has a version, which is also its `ETag`. Send it in `If-Match`, and your change is refused
   with 412 if somebody else was faster.
-- **Errors** have one format (RFC 9457) and list all invalid fields at once. They contain a `traceId`, which finds the
-  request in the logs and in Jaeger.
+- **Errors** have one format (RFC 9457) and list all fields that break a rule at once. Only a wrong JSON type, such as
+  text instead of a number, is reported alone and first. Each error has a `traceId`, which finds the request in the logs
+  and in Jaeger.
 
 ## How it works
 
@@ -115,7 +116,8 @@ wait.
 - Every event arrives at least once, on the topic `xm.companies.v1`.
 - The events of one company first arrive in the order of the changes.
 - After a failure, events can arrive again, also older ones. So a consumer applies an event only if its `version` is
-  greater than the last one it has seen for that company.
+  greater than the last one it has seen for that company. It must also remember the version of deleted companies.
+  Otherwise a repeated event could bring one back.
 
 Events are in the CloudEvents format and contain the complete company and who made the change. An update also names the
 changed fields: [an example](internal/cloudevent/testdata/updated.json).
@@ -149,10 +151,17 @@ unknown setting or a wrong value stops the start.
 
 - Run `xmapi migrate up` first, then `xmapi serve` and `xmapi relay` as separate deployments. Only the local setup runs
   both in one process.
+- Create the Kafka topic first, with 3 replicas and `min.insync.replicas=2`. With fewer, the loss of one Kafka server can
+  lose events that were already confirmed.
 - Set `auth.public_key_file`, `auth.issuer` and `auth.audience` to those of your identity provider, and turn on TLS for
   the database and Kafka.
+- The API speaks plain HTTP, so TLS must end at the gateway in front of it.
 - Behind a gateway or load balancer, set `rate_limit.trusted_proxies` to its network. Otherwise all clients together
   share the limit of one address.
+- Each API instance opens up to 20 database connections (`database.max_conns`) and each relay one. All together must stay
+  below `max_connections` of PostgreSQL, also while old and new instances run side by side.
+- On Kubernetes, set `enableServiceLinks: false`. For a Service with the name `xmapi`, Kubernetes otherwise adds variables
+  such as `XMAPI_PORT`, and the service refuses to start because it does not know that setting.
 - Run the container read-only and without extra privileges, as [docker-compose.yml](docker-compose.yml) does.
 - Port 9090 is internal. It has `/healthz`, `/readyz` and `/metrics`. The most important metric is
   `outbox_oldest_pending_age_seconds`: when it grows, events are not getting out.
@@ -183,7 +192,7 @@ make jaeger             # optional, for the traces
 - **Reading is public.** Changes need a token with the scope `companies:write`.
 - **The service checks tokens but does not issue them.** `make token` is only for development.
 - **Names** have 1 to 15 characters, not bytes. `Acme` and `ACME` are the same name. Control characters and invisible
-  characters are refused, because two different names could look the same.
+  characters are refused, because two different names could look the same. Special kinds of spaces are still allowed.
 - **The ID** comes from the service. A request that contains one is refused.
 - **Delete** really deletes. The event contains the last state of the company.
 - **A patch that changes nothing** succeeds, but makes no new version and no event.
