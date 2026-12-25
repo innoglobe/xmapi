@@ -49,7 +49,7 @@ func testCreateAndGet(t *testing.T, s company.Store) {
 	c := Create(t, s, "Acme")
 	Expect(t, s, c)
 
-	bare := Build(t, uuid.NewV7(), "Bare", "", 0, 1)
+	bare := Build(uuid.NewV7(), "Bare", "", 0, 1)
 	if err := s.Create(t.Context(), bare, Event(bare, company.Created)); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func testGetMissing(t *testing.T, s company.Store) {
 func testCreateNameTaken(t *testing.T, s company.Store) {
 	t.Helper()
 	first := Create(t, s, "Acme")
-	second := Build(t, uuid.NewV7(), "ACME", "", 1, 1)
+	second := Build(uuid.NewV7(), "ACME", "", 1, 1)
 	if err := s.Create(t.Context(), second, Event(second, company.Created)); !errors.Is(err, company.ErrNameTaken) {
 		t.Errorf("Create = %v, want ErrNameTaken", err)
 	}
@@ -76,7 +76,7 @@ func testUpdate(t *testing.T, s company.Store) {
 	t.Helper()
 	c := Create(t, s, "Acme")
 	other := Create(t, s, "Other")
-	want := Build(t, c.ID, "Umbrella", "", 7, 2)
+	want := Build(c.ID, "Umbrella", "", 7, 2)
 
 	got, err := s.Update(t.Context(), c.ID, func(cur company.Company) (company.Company, company.Event, bool, error) {
 		if cur != c {
@@ -112,7 +112,7 @@ func testUpdateNoChange(t *testing.T, s company.Store) {
 func testUpdateFails(t *testing.T, s company.Store) {
 	t.Helper()
 	c := Create(t, s, "Acme")
-	next := Build(t, c.ID, "Umbrella", "", 7, 2)
+	next := Build(c.ID, "Umbrella", "", 7, 2)
 	errFn := errors.New("no")
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
 		return next, Event(next, company.Updated), true, errFn
@@ -138,7 +138,7 @@ func testUpdateNameTaken(t *testing.T, s company.Store) {
 	t.Helper()
 	Create(t, s, "Acme")
 	c := Create(t, s, "Umbrella")
-	next := Build(t, c.ID, "acme", "", 1, 2)
+	next := Build(c.ID, "acme", "", 1, 2)
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
 		return next, Event(next, company.Updated), true, nil
 	})
@@ -151,7 +151,7 @@ func testUpdateNameTaken(t *testing.T, s company.Store) {
 func testUpdateNameCase(t *testing.T, s company.Store) {
 	t.Helper()
 	c := Create(t, s, "Acme")
-	next := Build(t, c.ID, "ACME", "", 1, 2)
+	next := Build(c.ID, "ACME", "", 1, 2)
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
 		return next, Event(next, company.Updated), true, nil
 	})
@@ -208,7 +208,7 @@ func testConcurrentUpdates(t *testing.T, s company.Store) {
 	for range updates {
 		wg.Go(func() {
 			_, err := s.Update(t.Context(), c.ID, func(cur company.Company) (company.Company, company.Event, bool, error) {
-				next := Build(t, cur.ID, "Acme", "", cur.Employees.Int64()+1, cur.Version+1)
+				next := Build(cur.ID, "Acme", "", cur.Employees.Int64()+1, cur.Version+1)
 				return next, Event(next, company.Updated), true, nil
 			})
 			if err != nil {
@@ -217,7 +217,7 @@ func testConcurrentUpdates(t *testing.T, s company.Store) {
 		})
 	}
 	wg.Wait()
-	Expect(t, s, Build(t, c.ID, "Acme", "", c.Employees.Int64()+updates, c.Version+updates))
+	Expect(t, s, Build(c.ID, "Acme", "", c.Employees.Int64()+updates, c.Version+updates))
 }
 
 func testConcurrentCreates(t *testing.T, s company.Store) {
@@ -227,7 +227,7 @@ func testConcurrentCreates(t *testing.T, s company.Store) {
 	var wg sync.WaitGroup
 	for range creates {
 		wg.Go(func() {
-			c := Build(t, uuid.NewV7(), "Acme", "", 1, 1)
+			c := Build(uuid.NewV7(), "Acme", "", 1, 1)
 			errs <- s.Create(t.Context(), c, Event(c, company.Created))
 		})
 	}
@@ -252,7 +252,7 @@ func testCancelled(t *testing.T, s company.Store) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	other := Build(t, uuid.NewV7(), "Other", "", 1, 1)
+	other := Build(uuid.NewV7(), "Other", "", 1, 1)
 	_, getErr := s.Get(ctx, c.ID)
 	_, updateErr := s.Update(ctx, c.ID, func(cur company.Company) (company.Company, company.Event, bool, error) {
 		return cur, Event(cur, company.Updated), true, nil
@@ -275,21 +275,16 @@ func testCancelled(t *testing.T, s company.Store) {
 
 // Build returns a valid company with fixed timestamps, so that two companies
 // built from the same values are equal.
-func Build(t *testing.T, id uuid.UUID, name, description string, employees, version int64) company.Company {
-	t.Helper()
+func Build(id uuid.UUID, name, description string, employees, version int64) company.Company {
 	createdAt := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
-	c, err := company.FromDBCompany(id, name, description, employees, true, "Corporations",
+	return company.FromDBCompany(id, name, description, int32(employees), true, "Corporations", //nolint:gosec // tests use small numbers
 		version, createdAt, createdAt.Add(time.Duration(version)*time.Second))
-	if err != nil {
-		t.Errorf("building a test company: %v", err)
-	}
-	return c
 }
 
 // Create stores a new company with the given name and returns it.
 func Create(t *testing.T, s company.Store, name string) company.Company {
 	t.Helper()
-	c := Build(t, uuid.NewV7(), name, "Widgets", 1, 1)
+	c := Build(uuid.NewV7(), name, "Widgets", 1, 1)
 	if err := s.Create(t.Context(), c, Event(c, company.Created)); err != nil {
 		t.Fatalf("creating %q: %v", name, err)
 	}

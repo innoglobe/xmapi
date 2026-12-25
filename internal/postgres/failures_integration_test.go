@@ -53,7 +53,7 @@ func TestLockedCompany(t *testing.T) {
 	c, other := companytest.Create(t, s, "Acme"), companytest.Create(t, s, "Other")
 	unlock := lockRow(t, testenv.Connect(t, cfg), c.ID)
 
-	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
+	next := companytest.Build(c.ID, "Umbrella", "Widgets", 42, 2)
 	_, updateErr := s.Update(t.Context(), c.ID, changeTo(next, companytest.Event(next, company.Updated)))
 	expectUnavailable(t, "Update", updateErr)
 	if updateErr != nil && !strings.Contains(updateErr.Error(), "lock timeout") {
@@ -64,7 +64,7 @@ func TestLockedCompany(t *testing.T) {
 	}))
 	// Reads and changes of other companies do not wait for the lock.
 	companytest.Expect(t, s, c)
-	otherNext := companytest.Build(t, other.ID, "Other 2", "Widgets", 42, 2)
+	otherNext := companytest.Build(other.ID, "Other 2", "Widgets", 42, 2)
 	if _, err := s.Update(t.Context(), other.ID, changeTo(otherNext, companytest.Event(otherNext, company.Updated))); err != nil {
 		t.Errorf("Update of another company = %v", err)
 	}
@@ -87,7 +87,7 @@ func TestNameSwap(t *testing.T) {
 	var bothLocked, done sync.WaitGroup
 	bothLocked.Add(2)
 	swap := func(c company.Company, name string) {
-		next := companytest.Build(t, c.ID, name, "Widgets", 42, 2)
+		next := companytest.Build(c.ID, name, "Widgets", 42, 2)
 		ev := companytest.Event(next, company.Updated)
 		done.Go(func() {
 			_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
@@ -145,7 +145,7 @@ func TestCallerGivesUp(t *testing.T) {
 	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 	c := companytest.Create(t, s, "Acme")
-	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
+	next := companytest.Build(c.ID, "Umbrella", "Widgets", 42, 2)
 	conn, observer := testenv.Connect(t, cfg), testenv.Connect(t, cfg)
 	unlock := lockRow(t, conn, c.ID)
 
@@ -192,7 +192,7 @@ func TestConnectionLostDuringTransaction(t *testing.T) {
 	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 	c := companytest.Create(t, s, "Acme")
-	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
+	next := companytest.Build(c.ID, "Umbrella", "Widgets", 42, 2)
 	admin := testenv.Connect(t, cfg)
 
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
@@ -234,7 +234,7 @@ func TestConnectionLostDuringCommit(t *testing.T) {
 				return &brokenCommit{Conn: conn, sendCommit: tt.committed}
 			})
 
-			c := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
+			c := companytest.Build(uuid.NewV7(), "Acme", "Widgets", 42, 1)
 			expectUnavailable(t, "Create", broken.Create(t.Context(), c, companytest.Event(c, company.Created)))
 			if n := countEvents(t, testenv.Connect(t, cfg)); n != tt.wantEvents {
 				t.Errorf("the outbox has %d events, want %d", n, tt.wantEvents)
@@ -242,7 +242,7 @@ func TestConnectionLostDuringCommit(t *testing.T) {
 			if _, err := healthy.Get(t.Context(), c.ID); (err == nil) != tt.committed {
 				t.Errorf("Get = %v; want the company to be stored: %t", err, tt.committed)
 			}
-			again := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
+			again := companytest.Build(uuid.NewV7(), "Acme", "Widgets", 42, 1)
 			if err := healthy.Create(t.Context(), again, companytest.Event(again, company.Created)); !errors.Is(err, tt.wantRetry) {
 				t.Errorf("second Create = %v, want %v", err, tt.wantRetry)
 			}
@@ -304,8 +304,8 @@ func TestDatabaseStopsAnswering(t *testing.T) {
 	var silent atomic.Bool
 	s := newStoreOver(t, cfg, func(conn net.Conn) net.Conn { return silentConn{conn, &silent} })
 	c := companytest.Create(t, s, "Acme")
-	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
-	other := companytest.Build(t, uuid.NewV7(), "Other", "Widgets", 42, 1)
+	next := companytest.Build(c.ID, "Umbrella", "Widgets", 42, 2)
+	other := companytest.Build(uuid.NewV7(), "Other", "Widgets", 42, 1)
 
 	for name, call := range map[string]func(context.Context) error{
 		"Get": func(ctx context.Context) error {
@@ -359,8 +359,8 @@ func TestFailover(t *testing.T) {
 	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
 	c := companytest.Create(t, s, "Acme")
-	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
-	other := companytest.Build(t, uuid.NewV7(), "Other", "Widgets", 42, 1)
+	next := companytest.Build(c.ID, "Umbrella", "Widgets", 42, 2)
+	other := companytest.Build(uuid.NewV7(), "Other", "Widgets", 42, 1)
 	admin := testenv.Connect(t, cfg)
 
 	// This counts for new connections. Those that exist keep what they have.

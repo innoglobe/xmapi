@@ -16,7 +16,7 @@ func TestEventsFollowTheChanges(t *testing.T) {
 	s := NewStore()
 	c := Create(t, s, "Acme")
 
-	taken := Build(t, c.ID, "Acme", "", 1, 1)
+	taken := Build(c.ID, "Acme", "", 1, 1)
 	taken.ID[0]++ // another company with the same name
 	if err := s.Create(t.Context(), taken, Event(taken, company.Created)); err == nil {
 		t.Error("a taken name was accepted")

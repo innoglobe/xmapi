@@ -70,8 +70,8 @@ func TestOutboxRows(t *testing.T) {
 	traced := propagation.TraceContext{}.Extract(t.Context(),
 		propagation.MapCarrier{"traceparent": traceparent, "tracestate": tracestate})
 
-	first := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
-	second := companytest.Build(t, first.ID, "Umbrella", "Widgets", 42, 2)
+	first := companytest.Build(uuid.NewV7(), "Acme", "Widgets", 42, 1)
+	second := companytest.Build(first.ID, "Umbrella", "Widgets", 42, 2)
 	created, updated, deleted := companytest.Event(first, company.Created), companytest.Event(second, company.Updated), companytest.Event(second, company.Deleted)
 	updated.Changed, deleted.Version = []string{company.FieldName}, 3
 	if err := s.Create(traced, first, created); err != nil {
@@ -124,6 +124,29 @@ func TestOutboxRows(t *testing.T) {
 	}
 }
 
+// A company was stored before its name was forbidden. It must not become a 500
+// that nobody can repair.
+func TestStoredNameBreaksTheRules(t *testing.T) {
+	t.Parallel()
+	cfg := server.NewDatabase(t)
+	s, id := company.NewService(newStore(t, cfg), time.Now, uuid.NewV7), uuid.NewV7()
+	const name = "Acme\u00a0Inc"
+	testenv.Exec(t, testenv.Connect(t, cfg), `
+		INSERT INTO companies (id, name, name_key, employees, registered, type, version, created_at, updated_at)
+		VALUES ($1, $2, lower($2), 1, true, 'NonProfit', 1, now(), now())`, id, name)
+
+	if c, err := s.Get(t.Context(), id); err != nil || c.Name.String() != name {
+		t.Errorf("Get = %+v, %v; want the stored name", c, err)
+	}
+	cmd := company.PatchCommand{ID: id, Employees: company.Optional[int64]{Set: true, Value: 2}}
+	if c, err := s.Patch(t.Context(), cmd); err != nil || c.Version != 2 {
+		t.Errorf("Patch = %+v, %v; want version 2", c, err)
+	}
+	if err := s.Delete(t.Context(), company.DeleteCommand{ID: id}); err != nil {
+		t.Errorf("Delete = %v, want nil", err)
+	}
+}
+
 func TestNoEventWithoutChange(t *testing.T) {
 	t.Parallel()
 	cfg := server.NewDatabase(t)
@@ -131,7 +154,7 @@ func TestNoEventWithoutChange(t *testing.T) {
 	c := companytest.Create(t, s, "Acme")
 	errFn := errors.New("no")
 
-	same := companytest.Build(t, uuid.NewV7(), "ACME", "Widgets", 42, 1)
+	same := companytest.Build(uuid.NewV7(), "ACME", "Widgets", 42, 1)
 	createErr := s.Create(t.Context(), same, companytest.Event(same, company.Created))
 	_, noopErr := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
 		return company.Company{}, company.Event{}, false, nil
@@ -158,15 +181,15 @@ func TestChangeAndEventAreAtomic(t *testing.T) {
 	t.Parallel()
 	cfg := server.NewDatabase(t)
 	s := newStore(t, cfg)
-	c := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
+	c := companytest.Build(uuid.NewV7(), "Acme", "Widgets", 42, 1)
 	ev := companytest.Event(c, company.Created)
 	if err := s.Create(t.Context(), c, ev); err != nil {
 		t.Fatal(err)
 	}
 
 	// The outbox refuses a second event with the same ID.
-	other := companytest.Build(t, uuid.NewV7(), "Other", "Widgets", 42, 1)
-	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
+	other := companytest.Build(uuid.NewV7(), "Other", "Widgets", 42, 1)
+	next := companytest.Build(c.ID, "Umbrella", "Widgets", 42, 2)
 	_, updateErr := s.Update(t.Context(), c.ID, changeTo(next, ev))
 	for name, err := range map[string]error{
 		"Create": s.Create(t.Context(), other, ev),
@@ -234,7 +257,7 @@ func TestQueriesAreTraced(t *testing.T) {
 	s := NewStore(pool, cfg, testTopic, propagation.TraceContext{})
 
 	ctx, request := tp.Tracer("test").Start(t.Context(), "request")
-	c := companytest.Build(t, uuid.NewV7(), "Secret Name", "Widgets", 42, 1)
+	c := companytest.Build(uuid.NewV7(), "Secret Name", "Widgets", 42, 1)
 	if err := s.Create(ctx, c, companytest.Event(c, company.Created)); err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,6 @@
 package company
 
 import (
-	"fmt"
 	"time"
 	"uuid"
 )
@@ -42,31 +41,24 @@ func newCompany(cmd CreateCommand, id uuid.UUID, now time.Time) (Company, error)
 
 // FromDBCompany rebuilds a company from its stored values. An empty description
 // means that there is none.
+//
+// It does not check the values again, because they were valid when they were
+// stored. If the rules have changed since, the company must still be readable.
 func FromDBCompany(
-	id uuid.UUID, name, desc string, employees int64, registered bool, typ string,
+	id uuid.UUID, name, desc string, employees int32, registered bool, typ string,
 	version int64, createdAt, updatedAt time.Time,
-) (Company, error) {
-	var errs fieldErrors
-	c := Company{
+) Company {
+	return Company{
 		ID:          id,
-		Name:        parse(&errs, FieldName, name, NewName),
-		Description: parse(&errs, FieldDescription, desc, NewDescription),
-		Employees:   parse(&errs, FieldEmployees, employees, NewEmployeeCount),
+		Name:        Name{value: name, key: nameKey(name)},
+		Description: Description{value: desc},
+		Employees:   EmployeeCount{value: employees},
 		Registered:  registered,
-		Type:        parse(&errs, FieldType, typ, NewType),
+		Type:        Type{value: typ},
 		Version:     version,
 		CreatedAt:   createdAt,
 		UpdatedAt:   updatedAt,
 	}
-	if version < 1 {
-		errs.add("version", "must be at least 1")
-	}
-	if err := errs.err(); err != nil {
-		// Not wrapped with %w: bad stored data is our fault, and callers must
-		// not mistake it for a ValidationError about the client's input.
-		return Company{}, fmt.Errorf("stored company %s is corrupt: %v", id, err) //nolint:errorlint // see above
-	}
-	return c, nil
 }
 
 // fieldErrors collects the invalid fields of one command.

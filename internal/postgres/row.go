@@ -15,7 +15,7 @@ type companyRow struct {
 	ID          uuid.UUID `db:"id"`
 	Name        string    `db:"name"`
 	Description *string   `db:"description"` // nil if there is none
-	Employees   int64     `db:"employees"`
+	Employees   int32     `db:"employees"`
 	Registered  bool      `db:"registered"`
 	Type        string    `db:"type"`
 	Version     int64     `db:"version"`
@@ -50,7 +50,7 @@ func queryCompany(ctx context.Context, q querier, sql string, id uuid.UUID) (com
 	}
 	// pgx returns times in the local time zone.
 	return company.FromDBCompany(r.ID, r.Name, description, r.Employees, r.Registered, r.Type,
-		r.Version, r.CreatedAt.UTC(), r.UpdatedAt.UTC())
+		r.Version, r.CreatedAt.UTC(), r.UpdatedAt.UTC()), nil
 }
 
 // nullable stores an empty string as NULL.

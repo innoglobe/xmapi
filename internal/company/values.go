@@ -43,10 +43,12 @@ func NewName(s string) (Name, error) {
 	if value == "" {
 		return Name{}, errors.New("must not be empty")
 	}
-	// Case folding can undo the normalisation, so the key is normalised again.
-	key := norm.NFC.String(cases.Fold().String(value))
-	return Name{value: value, key: key}, nil
+	return Name{value: value, key: nameKey(value)}, nil
 }
+
+// nameKey removes the case differences. That can undo the normalisation, so the
+// key is normalised again.
+func nameKey(name string) string { return norm.NFC.String(cases.Fold().String(name)) }
 
 // String returns the name as it is shown to users.
 func (n Name) String() string { return n.value }

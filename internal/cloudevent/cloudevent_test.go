@@ -27,14 +27,11 @@ func testEvent(t *testing.T, typ company.EventType, description string, changed 
 	case company.Deleted:
 		version = 3
 	}
-	c, err := company.FromDBCompany(
+	c := company.FromDBCompany(
 		uuid.MustParse("0194f3c2-7a1e-7b3c-9a51-3f0c2d1e8b7a"),
 		"Ωmega & Söhne", description, 50, true, "Sole Proprietorship",
 		snapshotVersion, createdAt, updatedAt,
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	return company.Event{
 		ID:         uuid.MustParse("0194f3c2-8b00-7c11-a1d2-0e5f6a7b8c9d"),
 		Type:       typ,

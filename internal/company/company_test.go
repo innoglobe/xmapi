@@ -3,7 +3,6 @@ package company
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -212,22 +211,30 @@ func TestFromDBCompany(t *testing.T) {
 	t.Parallel()
 	want := testCompany(t)
 	want.Version = 3
-	got, err := FromDBCompany(want.ID, "Acme", "Widgets", 42, true, "Corporations", 3, want.CreatedAt, want.UpdatedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := FromDBCompany(want.ID, "Acme", "Widgets", 42, true, "Corporations", 3, want.CreatedAt, want.UpdatedAt)
 	if got != want {
 		t.Errorf("company =\n%+v, want\n%+v", got, want)
 	}
+}
 
-	_, err = FromDBCompany(want.ID, "", "", 42, true, "LLC", 0, want.CreatedAt, want.UpdatedAt)
-	for _, part := range []string{want.ID.String(), "name", "type", "version"} {
-		if err == nil || !strings.Contains(err.Error(), part) {
-			t.Errorf("error = %v, want it to mention %q", err, part)
-		}
+// Rules can change after a company was stored, or an older version of the
+// service comes back. Its other fields can still be changed.
+func TestStoredCompanyBreaksTheRules(t *testing.T) {
+	t.Parallel()
+	const name, typ = "ACME\u00a0Inc", "LLC"
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	stored := FromDBCompany(uuid.NewV7(), name, "", 42, true, typ, 3, now, now)
+	if key := stored.Name.Key(); key != "acme\u00a0inc" {
+		t.Errorf("key = %q, want the one that such a name always had", key)
 	}
-	if _, ok := errors.AsType[*ValidationError](err); ok {
-		t.Error("corrupt stored data must not look like invalid client input")
+
+	next, _, err := stored.apply(PatchCommand{Employees: some[int64](43)})
+	if err != nil || next.Name.String() != name || next.Type.String() != typ || next.Employees.Int64() != 43 {
+		t.Errorf("after a patch: %+v, %v; want only the employees to change", next, err)
+	}
+	_, _, err = stored.apply(PatchCommand{Name: some(name), Type: some(typ)})
+	if got := invalidFields(t, err); len(got) != 2 {
+		t.Errorf("invalid fields = %q, want the two that were sent", got)
 	}
 }
 
