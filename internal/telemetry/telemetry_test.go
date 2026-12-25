@@ -83,6 +83,40 @@ func TestSampling(t *testing.T) {
 	}
 }
 
+// The exporter also reads environment variables of OpenTelemetry. They must not
+// turn off the encryption that our own setting asks for, or turn it on.
+func TestTracesAreEncrypted(t *testing.T) {
+	for _, insecure := range []bool{false, true} {
+		for _, env := range []string{"", "http://other:4317", "https://other:4317"} {
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", env)
+			var lc net.ListenConfig
+			ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tel := newTelemetry(t, config.Telemetry{OTLPEndpoint: ln.Addr().String(), OTLPInsecure: insecure, SampleRatio: 1})
+			_, span := tel.TracerProvider().Tracer("test").Start(t.Context(), "op")
+			span.End()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			go func() { _ = tel.Shutdown(ctx) }() // sends the span
+			conn, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := make([]byte, 1)
+			if _, err := conn.Read(first); err != nil {
+				t.Fatal(err)
+			}
+			if encrypted := first[0] == 0x16; encrypted == insecure { // the first byte of a TLS handshake
+				t.Errorf("insecure = %t, environment %q: encrypted = %t", insecure, env, encrypted)
+			}
+			_ = conn.Close()
+			_ = ln.Close()
+		}
+	}
+}
+
 // A collector that accepts connections but never answers is the worst case:
 // there is no connection error to fail fast on.
 func TestShutdownIsBoundedWhenCollectorHangs(t *testing.T) {

@@ -63,11 +63,13 @@ func New(ctx context.Context, cfg config.Telemetry, version string) (*Telemetry,
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRatio))),
 	}
 	if cfg.OTLPEndpoint != "" {
-		exporterOpts := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(cfg.OTLPEndpoint)}
+		// With only the address, an environment variable of OpenTelemetry could
+		// turn off the encryption.
+		scheme := "https://"
 		if cfg.OTLPInsecure {
-			exporterOpts = append(exporterOpts, otlptracegrpc.WithInsecure())
+			scheme = "http://"
 		}
-		traceExporter, err := otlptracegrpc.New(ctx, exporterOpts...)
+		traceExporter, err := otlptracegrpc.New(ctx, otlptracegrpc.WithEndpointURL(scheme+cfg.OTLPEndpoint))
 		if err != nil {
 			return nil, fmt.Errorf("creating trace exporter: %w", err)
 		}
