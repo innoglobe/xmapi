@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestNewName(t *testing.T) {
@@ -106,6 +107,20 @@ func TestNameKeyIsNormalised(t *testing.T) {
 	}
 	if n.Key() != letter {
 		t.Errorf("key = %+q, want %+q", n.Key(), letter)
+	}
+}
+
+// Every letter that has a capital form must give the same key in both forms.
+func TestNameKeyIgnoresCase(t *testing.T) {
+	t.Parallel()
+	for r := rune(1); r <= unicode.MaxRune; r++ {
+		upper := unicode.ToUpper(r)
+		if upper == r || r == 'ı' { // the capital of the Turkish ı is I, like that of i
+			continue
+		}
+		if small, capital := nameKey(string(r)), nameKey(string(upper)); small != capital {
+			t.Errorf("%c %U has the key %+q, but %c %U has %+q", r, r, small, upper, upper, capital)
+		}
 	}
 }
 

@@ -22,7 +22,6 @@ const (
 // characters long and without control characters, invisible ones or special spaces.
 type Name struct {
 	value string
-	key   string
 }
 
 // NewName normalises and validates a company name.
@@ -43,19 +42,22 @@ func NewName(s string) (Name, error) {
 	if value == "" {
 		return Name{}, errors.New("must not be empty")
 	}
-	return Name{value: value, key: nameKey(value)}, nil
+	return Name{value: value}, nil
 }
 
-// nameKey removes the case differences. That can undo the normalisation, so the
-// key is normalised again.
-func nameKey(name string) string { return norm.NFC.String(cases.Fold().String(name)) }
+// nameKey removes the case differences. The folding of the library only swaps the
+// small and capital letters of Cherokee, so the result is made lower case. All
+// this can undo the normalisation, so the key is normalised again.
+func nameKey(name string) string {
+	return norm.NFC.String(strings.ToLower(cases.Fold().String(name)))
+}
 
 // String returns the name as it is shown to users.
 func (n Name) String() string { return n.value }
 
 // Key returns the form of the name that must be unique. Names that differ only
 // in case have the same key.
-func (n Name) Key() string { return n.key }
+func (n Name) Key() string { return nameKey(n.value) }
 
 // Description is a valid company description: in Unicode form NFC, at most 3000
 // characters long and without control characters other than line breaks and

@@ -16,16 +16,17 @@ var allFields = []string{ //nolint:gochecknoglobals // constant list
 }
 
 // testEvent returns an event about a company that was created at 10:00 and, at
-// version 2, updated at 10:05.
+// version 2, updated at 10:05. It was deleted at 11:05.
 func testEvent(t *testing.T, typ company.EventType, description string, changed ...string) company.Event {
 	t.Helper()
 	createdAt := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
 	snapshotVersion, version, updatedAt := int64(2), int64(2), createdAt.Add(5*time.Minute)
+	occurredAt := updatedAt
 	switch typ {
 	case company.Created:
-		snapshotVersion, version, updatedAt = 1, 1, createdAt
+		snapshotVersion, version, updatedAt, occurredAt = 1, 1, createdAt, createdAt
 	case company.Deleted:
-		version = 3
+		version, occurredAt = 3, updatedAt.Add(time.Hour)
 	}
 	c := company.FromDBCompany(
 		uuid.MustParse("0194f3c2-7a1e-7b3c-9a51-3f0c2d1e8b7a"),
@@ -40,7 +41,7 @@ func testEvent(t *testing.T, typ company.EventType, description string, changed 
 		Snapshot:   c,
 		Changed:    changed,
 		Actor:      "user-123",
-		OccurredAt: c.UpdatedAt,
+		OccurredAt: occurredAt,
 	}
 }
 

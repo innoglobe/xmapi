@@ -5,8 +5,8 @@ import (
 	"uuid"
 )
 
-// Company is a valid company. Its fields can only hold valid values, because
-// the constructors of their types reject everything else.
+// Company is a company with valid values: those of a client go through the
+// constructors of the types, and those of the database are trusted.
 type Company struct {
 	ID          uuid.UUID
 	Name        Name
@@ -50,7 +50,7 @@ func FromDBCompany(
 ) Company {
 	return Company{
 		ID:          id,
-		Name:        Name{value: name, key: nameKey(name)},
+		Name:        Name{value: name},
 		Description: Description{value: desc},
 		Employees:   EmployeeCount{value: employees},
 		Registered:  registered,

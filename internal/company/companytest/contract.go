@@ -26,7 +26,9 @@ func TestStore(t *testing.T, newStore func(t *testing.T) company.Store) {
 		{"create and get", testCreateAndGet},
 		{"get missing", testGetMissing},
 		{"create with a taken name", testCreateNameTaken},
+		{"create with a taken ID", testCreateIDTaken},
 		{"update", testUpdate},
+		{"update of every field", testUpdateEveryField},
 		{"update without a change", testUpdateNoChange},
 		{"update that fails", testUpdateFails},
 		{"update missing", testUpdateMissing},
@@ -70,6 +72,33 @@ func testCreateNameTaken(t *testing.T, s company.Store) {
 	}
 	expectMissing(t, s, second.ID)
 	Expect(t, s, first)
+}
+
+func testCreateIDTaken(t *testing.T, s company.Store) {
+	t.Helper()
+	first := Create(t, s, "Acme")
+	second := Build(first.ID, "Umbrella", "", 1, 1)
+	if err := s.Create(t.Context(), second, Event(second, company.Created)); err == nil || errors.Is(err, company.ErrNameTaken) {
+		t.Errorf("Create = %v, want an error that is not about the name", err)
+	}
+	Expect(t, s, first)
+}
+
+func testUpdateEveryField(t *testing.T, s company.Store) {
+	t.Helper()
+	full := Create(t, s, "Acme")
+	other := company.FromDBCompany(full.ID, "Umbrella", "", 7, false, "NonProfit", 2, full.CreatedAt, full.UpdatedAt.Add(time.Hour))
+	again := full
+	again.Version = 3
+	for _, want := range []company.Company{other, again} {
+		_, err := s.Update(t.Context(), full.ID, func(company.Company) (company.Company, company.Event, bool, error) {
+			return want, Event(want, company.Updated), true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		Expect(t, s, want)
+	}
 }
 
 func testUpdate(t *testing.T, s company.Store) {
@@ -273,7 +302,7 @@ func testCancelled(t *testing.T, s company.Store) {
 	expectMissing(t, s, other.ID)
 }
 
-// Build returns a valid company with fixed timestamps, so that two companies
+// Build returns a company with fixed timestamps, so that two companies
 // built from the same values are equal.
 func Build(id uuid.UUID, name, description string, employees, version int64) company.Company {
 	createdAt := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)

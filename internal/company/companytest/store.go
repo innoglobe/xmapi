@@ -5,6 +5,7 @@ package companytest
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"uuid"
@@ -47,6 +48,9 @@ func (s *Store) Create(ctx context.Context, c company.Company, ev company.Event)
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if _, ok := s.companies[c.ID]; ok {
+		return errors.New("the ID is taken")
 	}
 	if s.nameTaken(c) {
 		return company.ErrNameTaken

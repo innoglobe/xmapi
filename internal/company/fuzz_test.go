@@ -34,7 +34,7 @@ func FuzzNewName(f *testing.F) {
 		if key := n.Key(); key == "" || !utf8.ValidString(key) || !norm.NFC.IsNormalString(key) {
 			t.Errorf("key %+q of %+q is empty, invalid or not normalised", key, n)
 		}
-		// What we store must be accepted, unchanged, when we read it back.
+		// A client that sends back what it got must not change anything.
 		if again, err := NewName(n.String()); err != nil || again != n {
 			t.Errorf("second pass: %+q became %+q, error %v", n, again, err)
 		}
