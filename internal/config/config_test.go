@@ -45,7 +45,7 @@ func TestLoadDefaultFile(t *testing.T) {
 			StatementTimeout:         3 * time.Second,
 			IdleInTransactionTimeout: 10 * time.Second,
 		},
-		Kafka: Kafka{Brokers: "localhost:9092", ProduceTimeout: 10 * time.Second},
+		Kafka: Kafka{Brokers: "localhost:9092", Topic: "xm.companies.v1", ProduceTimeout: 10 * time.Second},
 		Relay: Relay{BatchSize: 100, PollInterval: 500 * time.Millisecond, Retention: 7 * 24 * time.Hour},
 		Shutdown: Shutdown{
 			DrainDelay: 5 * time.Second, HTTPTimeout: 10 * time.Second,
@@ -73,6 +73,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 		"XMAPI_DATABASE__PASSWORD=12345",
 		"XMAPI_DATABASE__MAX_CONNS=5",
 		"XMAPI_KAFKA__BROKERS=one:9092,two:9092",
+		"XMAPI_KAFKA__TOPIC=test_xm-companies.v1",
 		"XMAPI_KAFKA__TLS=true",
 		"XMAPI_KAFKA__SASL_MECHANISM=SCRAM-SHA-512",
 		"XMAPI_KAFKA__USERNAME=relay",
@@ -98,7 +99,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	want.Database.Password = "12345"
 	want.Database.MaxConns = 5
 	want.Kafka = Kafka{
-		Brokers: "one:9092,two:9092", ProduceTimeout: 10 * time.Second, TLS: true,
+		Brokers: "one:9092,two:9092", Topic: "test_xm-companies.v1", ProduceTimeout: 10 * time.Second, TLS: true,
 		SASLMechanism: "SCRAM-SHA-512", Username: "relay", Password: "hunter2",
 	}
 	want.Relay.BatchSize = 10
@@ -157,6 +158,10 @@ func TestLoadRejects(t *testing.T) {
 		{"too short for the server", []string{"XMAPI_DATABASE__LOCK_TIMEOUT=500us"}, []string{"database.lock_timeout"}},
 		{"no kafka brokers", []string{"XMAPI_KAFKA__BROKERS="}, []string{"kafka.brokers"}},
 		{"one bad broker", []string{"XMAPI_KAFKA__BROKERS=one:9092,two"}, []string{"kafka.brokers"}},
+		{"no topic", []string{"XMAPI_KAFKA__TOPIC="}, []string{"kafka.topic"}},
+		{"topic with a space", []string{"XMAPI_KAFKA__TOPIC=xm companies"}, []string{"kafka.topic"}},
+		{"topic with only dots", []string{"XMAPI_KAFKA__TOPIC=.."}, []string{"kafka.topic"}},
+		{"topic too long", []string{"XMAPI_KAFKA__TOPIC=" + strings.Repeat("x", 250)}, []string{"kafka.topic"}},
 		{"unknown login", []string{"XMAPI_KAFKA__SASL_MECHANISM=PLAIN"}, []string{"kafka.sasl_mechanism"}},
 		{
 			"login without a user",

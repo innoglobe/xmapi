@@ -56,7 +56,7 @@ func databaseOptions(t *testing.T, cfg config.Database) Options {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	store := postgres.NewStore(pool, cfg.AcquireTimeout, opts.Propagator)
+	store := postgres.NewStore(pool, cfg.AcquireTimeout, "xm.companies.v1", opts.Propagator)
 	opts.Companies = company.NewService(store, time.Now, uuid.NewV7)
 	return opts
 }

@@ -56,10 +56,12 @@ func closePool(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
+const testTopic = "test.companies"
+
 func newStore(t *testing.T, cfg config.Database) *Store {
 	t.Helper()
 	pool := newPool(t, cfg, nooptrace.NewTracerProvider(), noopmetric.NewMeterProvider())
-	return NewStore(pool, cfg.AcquireTimeout, propagation.TraceContext{})
+	return NewStore(pool, cfg.AcquireTimeout, testTopic, propagation.TraceContext{})
 }
 
 func TestStoreWithoutDatabase(t *testing.T) {

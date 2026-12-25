@@ -19,16 +19,20 @@ import (
 type Store struct {
 	pool           *pgxpool.Pool
 	acquireTimeout time.Duration
+	topic          string
 	propagator     propagation.TextMapPropagator
 }
 
 var _ company.Store = (*Store)(nil)
 
 // NewStore returns a store that uses the given pool. A call waits at most
-// acquireTimeout for a free connection. The propagator writes the trace of the
-// request into the outbox.
-func NewStore(pool *pgxpool.Pool, acquireTimeout time.Duration, propagator propagation.TextMapPropagator) *Store {
-	return &Store{pool: pool, acquireTimeout: acquireTimeout, propagator: propagator}
+// acquireTimeout for a free connection. The events go into the outbox with the
+// topic they are for, and with the trace of the request, which the propagator
+// writes.
+func NewStore(
+	pool *pgxpool.Pool, acquireTimeout time.Duration, topic string, propagator propagation.TextMapPropagator,
+) *Store {
+	return &Store{pool: pool, acquireTimeout: acquireTimeout, topic: topic, propagator: propagator}
 }
 
 // Get implements company.Store.
@@ -57,7 +61,7 @@ func (s *Store) Create(ctx context.Context, c company.Company, ev company.Event)
 		if err != nil {
 			return err
 		}
-		return insertEvent(ctx, tx, s.propagator, ev)
+		return s.insertEvent(ctx, tx, ev)
 	})
 }
 
@@ -91,7 +95,7 @@ func (s *Store) Update(
 		if err != nil {
 			return err
 		}
-		return insertEvent(ctx, tx, s.propagator, ev)
+		return s.insertEvent(ctx, tx, ev)
 	})
 	if err != nil {
 		return company.Company{}, err
@@ -113,7 +117,7 @@ func (s *Store) Delete(ctx context.Context, id uuid.UUID, fn func(company.Compan
 		if _, err := tx.Exec(ctx, "DELETE FROM companies WHERE id = $1", id); err != nil {
 			return err
 		}
-		return insertEvent(ctx, tx, s.propagator, ev)
+		return s.insertEvent(ctx, tx, ev)
 	})
 }
 

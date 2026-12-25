@@ -118,7 +118,7 @@ func TestPoolIsFull(t *testing.T) {
 	s := newStore(t, cfg)
 	c := companytest.Create(t, s, "Acme")
 	// Same pool, but its connection is open now: the limit is only for waiting.
-	impatient := NewStore(s.pool, shortWait, propagation.TraceContext{})
+	impatient := NewStore(s.pool, shortWait, testTopic, propagation.TraceContext{})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -237,7 +237,7 @@ func TestConnectionLostDuringCommit(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer closePool(t, pool)
-			broken := NewStore(pool, cfg.AcquireTimeout, propagation.TraceContext{})
+			broken := NewStore(pool, cfg.AcquireTimeout, testTopic, propagation.TraceContext{})
 
 			c := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
 			expectUnavailable(t, "Create", broken.Create(t.Context(), c, companytest.Event(c, company.Created)))

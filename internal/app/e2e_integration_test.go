@@ -76,7 +76,7 @@ func TestEndToEnd(t *testing.T) {
 	)
 	cfg := testConfig(t)
 	cfg.Database = postgresServer.NewDatabase(t)
-	cfg.Kafka.Brokers = kafkaServer.Addr
+	cfg.Kafka.Brokers, cfg.Kafka.Topic = kafkaServer.Addr, companyTopic
 	cfg.Relay.PollInterval = 20 * time.Millisecond
 
 	privateKey := filepath.Join(filepath.Dir(cfg.Auth.PublicKeyFile), "private.pem")

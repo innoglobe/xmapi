@@ -112,7 +112,7 @@ func TestOutboxRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := row{
-			EventID: ev.ID, Topic: "xm.companies.v1", Key: first.ID.String(), Payload: string(payload),
+			EventID: ev.ID, Topic: testTopic, Key: first.ID.String(), Payload: string(payload),
 			Traceparent: "NULL", Tracestate: "NULL",
 		}
 		if i == 0 {
@@ -231,7 +231,7 @@ func TestQueriesAreTraced(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	pool := newPool(t, cfg, tp, noopmetric.NewMeterProvider())
-	s := NewStore(pool, cfg.AcquireTimeout, propagation.TraceContext{})
+	s := NewStore(pool, cfg.AcquireTimeout, testTopic, propagation.TraceContext{})
 
 	ctx, request := tp.Tracer("test").Start(t.Context(), "request")
 	c := companytest.Build(t, uuid.NewV7(), "Secret Name", "Widgets", 42, 1)

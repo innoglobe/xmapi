@@ -91,6 +91,7 @@ type Database struct {
 // Kafka configures the connections to Kafka.
 type Kafka struct {
 	Brokers        string        `koanf:"brokers"` // host:port, separated by commas
+	Topic          string        `koanf:"topic"`
 	ProduceTimeout time.Duration `koanf:"produce_timeout"`
 	TLS            bool          `koanf:"tls"`
 	SASLMechanism  string        `koanf:"sasl_mechanism"` // empty means no login
@@ -251,6 +252,9 @@ func (d Database) validate() error {
 
 func (k Kafka) validate() error {
 	errs := []error{
+		// Events are saved with their topic. With a name that Kafka refuses, they
+		// could never be sent, not even after the setting is corrected.
+		check(validTopic(k.Topic), "kafka.topic", "must be 1 to 249 letters, digits, dots, dashes or underscores"),
 		checkPositive("kafka.produce_timeout", k.ProduceTimeout),
 		check(slices.Contains([]string{"", "SCRAM-SHA-256", "SCRAM-SHA-512"}, k.SASLMechanism),
 			"kafka.sasl_mechanism", "must be empty, SCRAM-SHA-256 or SCRAM-SHA-512"),
@@ -262,6 +266,14 @@ func (k Kafka) validate() error {
 		errs = append(errs, checkNotEmpty("kafka.username", k.Username), checkNotEmpty("kafka.password", k.Password))
 	}
 	return errors.Join(errs...)
+}
+
+// validTopic reports whether Kafka allows a topic with this name.
+func validTopic(name string) bool {
+	return len(name) >= 1 && len(name) <= 249 && name != "." && name != ".." &&
+		!strings.ContainsFunc(name, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("._-", r)
+		})
 }
 
 func (t Telemetry) checkEndpoint() error {

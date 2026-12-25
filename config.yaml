@@ -43,6 +43,7 @@ database: # PostgreSQL; the password comes only from XMAPI_DATABASE__PASSWORD
 
 kafka: # the password comes only from XMAPI_KAFKA__PASSWORD
   brokers: localhost:9092 # host:port, separated by commas
+  topic: xm.companies.v1 # must exist; it is saved with each event, so a change applies only to new ones
   produce_timeout: 10s # how long to wait until Kafka has confirmed a batch
   tls: false # turn it on in production
   sasl_mechanism: "" # empty (no login), SCRAM-SHA-256 or SCRAM-SHA-512
