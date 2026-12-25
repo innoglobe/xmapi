@@ -2,7 +2,6 @@ package company
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 	"uuid"
@@ -69,7 +68,7 @@ func (s *Service) Patch(ctx context.Context, cmd PatchCommand) (Company, error) 
 		return next, updatedEvent(s.newID(), next, changed, cmd.Actor), true, nil
 	})
 	if err != nil {
-		return Company{}, fmt.Errorf("patching company %s: %w", cmd.ID, missingIsMismatch(err, cmd.IfMatch))
+		return Company{}, fmt.Errorf("patching company %s: %w", cmd.ID, err)
 	}
 	return c, nil
 }
@@ -84,16 +83,7 @@ func (s *Service) Delete(ctx context.Context, cmd DeleteCommand) error {
 		return deletedEvent(s.newID(), cur, cmd.Actor, s.now()), nil
 	})
 	if err != nil {
-		return fmt.Errorf("deleting company %s: %w", cmd.ID, missingIsMismatch(err, cmd.IfMatch))
+		return fmt.Errorf("deleting company %s: %w", cmd.ID, err)
 	}
 	return nil
-}
-
-// missingIsMismatch applies the HTTP rule for If-Match: a company that does not
-// exist has no version that could match, so the precondition is what failed.
-func missingIsMismatch(err error, p Precondition) error {
-	if p.Set && errors.Is(err, ErrNotFound) {
-		return ErrVersionMismatch
-	}
-	return err
 }

@@ -373,7 +373,7 @@ components:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
     VersionMismatch:
-      description: The company has none of the versions in `If-Match`, or it does not exist
+      description: The company has none of the versions in `If-Match`
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

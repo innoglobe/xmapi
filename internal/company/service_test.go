@@ -183,8 +183,8 @@ func TestServicePreconditions(t *testing.T) {
 		{name: "any version", ifMatch: anyVersion},
 		{name: "old version", ifMatch: versions(7), want: company.ErrVersionMismatch},
 		{name: "missing company", missing: true, want: company.ErrNotFound},
-		{name: "missing company, version", missing: true, ifMatch: versions(1), want: company.ErrVersionMismatch},
-		{name: "missing company, any version", missing: true, ifMatch: anyVersion, want: company.ErrVersionMismatch},
+		{name: "missing company, version", missing: true, ifMatch: versions(1), want: company.ErrNotFound},
+		{name: "missing company, any version", missing: true, ifMatch: anyVersion, want: company.ErrNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
