@@ -213,6 +213,28 @@ func TestServicePreconditions(t *testing.T) {
 	}
 }
 
+// The clocks of two instances never quite agree. If the last change came from one
+// that is ahead, the next one must not look older.
+func TestServiceWithAClockThatIsBehind(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	store := companytest.NewStore()
+	s := company.NewService(store, func() time.Time { return now }, uuid.NewV7)
+	created := mustCreate(t, s)
+	now = now.Add(-time.Second)
+
+	c, err := s.Patch(t.Context(), company.PatchCommand{ID: created.ID, Name: some("Other")})
+	if err != nil || c.UpdatedAt != created.UpdatedAt {
+		t.Errorf("updatedAt = %v, %v; want %v", c.UpdatedAt, err, created.UpdatedAt)
+	}
+	if err := s.Delete(t.Context(), company.DeleteCommand{ID: created.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if ev := lastEvent(t, store, 3); ev.OccurredAt != created.UpdatedAt {
+		t.Errorf("the delete happened at %v, want %v", ev.OccurredAt, created.UpdatedAt)
+	}
+}
+
 // A request can wait for the lock while another one changes the company. Its
 // timestamp must come from after the wait, or updatedAt would go backwards.
 func TestServiceReadsTheClockUnderTheLock(t *testing.T) {

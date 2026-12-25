@@ -64,7 +64,7 @@ func (s *Service) Patch(ctx context.Context, cmd PatchCommand) (Company, error) 
 		next.Version = cur.Version + 1
 		// Read the clock here, while the company is locked. A time taken before
 		// waiting for the lock could be older than the change we waited for.
-		next.UpdatedAt = s.now()
+		next.UpdatedAt = s.nowAfter(cur)
 		return next, updatedEvent(s.newID(), next, changed, cmd.Actor), true, nil
 	})
 	if err != nil {
@@ -80,10 +80,19 @@ func (s *Service) Delete(ctx context.Context, cmd DeleteCommand) error {
 		if !cmd.IfMatch.Allows(cur.Version) {
 			return Event{}, ErrVersionMismatch
 		}
-		return deletedEvent(s.newID(), cur, cmd.Actor, s.now()), nil
+		return deletedEvent(s.newID(), cur, cmd.Actor, s.nowAfter(cur)), nil
 	})
 	if err != nil {
 		return fmt.Errorf("deleting company %s: %w", cmd.ID, err)
 	}
 	return nil
+}
+
+// nowAfter returns the time of a change to cur. The clocks of two instances never
+// quite agree, and a newer version must not look older than the one before.
+func (s *Service) nowAfter(cur Company) time.Time {
+	if now := s.now(); now.After(cur.UpdatedAt) {
+		return now
+	}
+	return cur.UpdatedAt
 }
