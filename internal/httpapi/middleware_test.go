@@ -204,9 +204,11 @@ func TestRouterProblems(t *testing.T) {
 		Detail: "This path does not support the method GET.", Instance: "/v1/companies",
 	})
 	// The router redirects to the clean path, even if nothing is there.
-	if rec := get(t, h, "/a//b", nil); rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/a/b" {
+	rec := get(t, h, "/a//b", nil)
+	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/a/b" {
 		t.Errorf("/a//b = %d to %q, want a redirect to /a/b", rec.Code, rec.Header().Get("Location"))
 	}
+	expectNoSniffing(t, rec)
 }
 
 // The Allow header is written by hand, so it has to fit the routes.

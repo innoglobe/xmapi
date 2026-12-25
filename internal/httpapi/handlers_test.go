@@ -91,7 +91,7 @@ func expect(t *testing.T, rec *httptest.ResponseRecorder, status int, etag, body
 // expectNoSniffing checks that a browser is told not to guess what a body is.
 func expectNoSniffing(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
-	if got := rec.Header().Get("X-Content-Type-Options"); rec.Body.Len() > 0 && got != "nosniff" {
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
 	}
 }

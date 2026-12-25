@@ -50,6 +50,7 @@ func withMiddleware(mux *http.ServeMux, opts Options) http.Handler {
 	h = recoverPanics(opts.Logger, h)
 	h = logAccess(opts.Logger, h)
 	h = withRequestID(h)
+	h = forbidSniffing(h)
 	return otelhttp.NewMiddleware("http.server",
 		otelhttp.WithRouteTracking(),
 		otelhttp.WithTracerProvider(opts.TracerProvider),

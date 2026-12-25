@@ -143,8 +143,6 @@ func writeProblem(w http.ResponseWriter, r *http.Request, p *problem) {
 
 func send(w http.ResponseWriter, status int, contentType string, body []byte) {
 	w.Header().Set("Content-Type", contentType)
-	// A browser must not guess: a name can look like HTML with a script.
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	// If this fails, the client is gone and there is nobody to tell.
 	_, _ = w.Write(body) //nolint:gosec // the body is JSON, not HTML

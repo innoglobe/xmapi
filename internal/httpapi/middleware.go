@@ -17,6 +17,15 @@ import (
 
 const requestIDHeader = "X-Request-Id" // the spelling that net/http uses
 
+// forbidSniffing tells browsers not to guess the type of a body, because a name
+// can look like HTML with a script. It covers the redirects of the router too.
+func forbidSniffing(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
+}
+
 // withRequestID keeps the request ID of the caller, or creates one if it is
 // missing or unusable. From here on it is in the headers of the response.
 func withRequestID(next http.Handler) http.Handler {
