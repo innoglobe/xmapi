@@ -158,13 +158,14 @@ func TestDeletePublished(t *testing.T) {
 	s, conn := openSession(t, cfg), testenv.Connect(t, cfg)
 	testenv.Exec(t, conn, insertEvents, 1500)
 	// 1 to 1200 are old, 1201 to 1400 are new, and the rest was never published.
-	testenv.Exec(t, conn, "UPDATE outbox SET published_at = now() - interval '8 days' WHERE id <= 1200")
+	// Neither was 7, which must not keep the cleanup from going on behind it.
+	testenv.Exec(t, conn, "UPDATE outbox SET published_at = now() - interval '8 days' WHERE id <= 1200 AND id <> 7")
 	testenv.Exec(t, conn, "UPDATE outbox SET published_at = now() - interval '6 days' WHERE id BETWEEN 1201 AND 1400")
 
 	for i, want := range []struct {
 		more bool
 		left int
-	}{{true, 500}, {false, 300}, {false, 300}} {
+	}{{true, 501}, {true, 301}, {false, 301}} {
 		more, err := s.DeletePublished(t.Context(), 7*24*time.Hour)
 		if err != nil {
 			t.Fatal(err)

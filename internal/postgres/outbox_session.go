@@ -136,7 +136,7 @@ func (s *OutboxSession) DeletePublished(ctx context.Context, retention time.Dura
 	if err != nil {
 		return false, fmt.Errorf("deleting old events: %w", err)
 	}
-	return tag.RowsAffected() == deleteLimit, nil
+	return tag.RowsAffected() > 0, nil // an event that was never published can be among the oldest
 }
 
 // Backlog implements outbox.Session.
