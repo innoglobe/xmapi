@@ -31,6 +31,10 @@ down: ## Stop everything in Docker, the data stays
 token: ## Print a token for "make up", ARGS='--sub me --ttl 5m'
 	@docker compose --progress quiet run --rm -T dev-keys token mint --private-key /keys/private.pem $(ARGS)
 
+.PHONY: smoke
+smoke: ## Check "make up": create a company and wait for its events
+	./deploy/smoke.sh
+
 .PHONY: db
 db: ## Start a local PostgreSQL in Docker
 	docker compose up -d --wait postgres
