@@ -54,17 +54,32 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
 | Asked for | Where it is |
 |---|---|
 | Create, patch, delete and get one company | [handlers.go](internal/httpapi/handlers.go), [service.go](internal/company/service.go) |
-| The fields of a company and their rules | [values.go](internal/company/values.go), and again as constraints in the [database](migrations/00001_init.sql) |
+| The attributes of a company | [values.go](internal/company/values.go), and again as constraints in the [database](migrations/00001_init.sql). The [table below](#api) lists them |
 | Unique name | A unique constraint, so it also holds for simultaneous requests |
-| Only authenticated users can change companies | JWT: [verifier.go](internal/auth/verifier.go), [auth.go](internal/httpapi/auth.go) |
-| An event for every change | [outbox.go](internal/postgres/outbox.go) saves it, [relay.go](internal/outbox/relay.go) sends it to Kafka |
-| REST API | Described in [openapi.yaml](api/openapi.yaml) |
-| Docker | [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml) |
-| Configuration file | [config.yaml](config.yaml) |
-| Integration tests | With a real PostgreSQL and Kafka, up to the [end-to-end test](internal/app/e2e_integration_test.go) |
-| Linter | [.golangci.yml](.golangci.yml), also in the [CI](.github/workflows/ci.yml) |
+| Only authenticated users can create, update and delete | [auth.go](internal/httpapi/auth.go) |
+| Clear instructions | [Quick start](#quick-start), [Development](#development) |
+| Production ready | Time limits, request limits, health checks, a clean stop, logs, metrics and traces. See [Configuration](#configuration) |
+| **Plus:** an event for each change, with Kafka | [outbox.go](internal/postgres/outbox.go) saves it, [relay.go](internal/outbox/relay.go) sends it |
+| **Plus:** Docker image for production | [Dockerfile](Dockerfile): 32 MB, no shell, not root |
+| **Plus:** external services in Docker | [docker-compose.yml](docker-compose.yml) |
+| **Plus:** REST | [openapi.yaml](api/openapi.yaml) |
+| **Plus:** JWT | [verifier.go](internal/auth/verifier.go) |
+| **Plus:** integration tests | With a real PostgreSQL and Kafka, up to the [end-to-end test](internal/app/e2e_integration_test.go) |
+| **Plus:** linter | [.golangci.yml](.golangci.yml), also in the [CI](.github/workflows/ci.yml) |
+| **Plus:** configuration file | [config.yaml](config.yaml) |
 
 ## API
+
+| Attribute | In the API | Rules |
+|---|---|---|
+| ID | `id` | A UUID. The service creates it |
+| Name | `name` | Required, 1 to 15 characters, unique |
+| Description | `description` | Optional, at most 3000 characters |
+| Amount of Employees | `employees` | Required, a whole number from 0 |
+| Registered | `registered` | Required, `true` or `false` |
+| Type | `type` | Required: `Corporations`, `NonProfit`, `Cooperative` or `Sole Proprietorship` |
+
+Each answer also has `version`, `createdAt` and `updatedAt`.
 
 | Request | Token | Success | Notes |
 |---|---|---|---|
