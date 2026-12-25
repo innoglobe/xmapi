@@ -3,10 +3,12 @@ package httpapi
 import (
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -102,5 +104,42 @@ func TestTracingRecordsRoute(t *testing.T) {
 	}
 	if !found {
 		t.Error("metrics have no request duration with the route and status")
+	}
+}
+
+// The traces are sent in the background. If the collector does not take them,
+// they are lost, but the requests do not wait.
+func TestCollectorDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	var lc net.ListenConfig
+	collector, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0") // accepts and says nothing
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer collector.Close()
+	tel, err := telemetry.New(t.Context(), config.Telemetry{
+		Environment: "test", OTLPEndpoint: collector.Addr().String(), OTLPInsecure: true, SampleRatio: 1,
+	}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, _, _ := newOptions(t)
+	opts.TracerProvider = tel.TracerProvider()
+	h := NewHandler(opts)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 3000 { // more than the queue holds (2048)
+			if rec := get(t, h, "/nope", nil); rec.Code != http.StatusNotFound {
+				t.Errorf("status = %d, want 404", rec.Code)
+				return
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the requests wait for the collector")
 	}
 }
