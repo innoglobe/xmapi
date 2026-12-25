@@ -1,0 +1,11 @@
+# Only what the build needs gets in. This way no key or other local file can end
+# up in the image.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!migrations
+!config.yaml
+**/*_test.go
+**/testdata
