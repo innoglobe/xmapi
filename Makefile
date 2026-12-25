@@ -5,6 +5,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 GOLANGCI_VERSION := v2.16.0
 GOLANGCI := bin/golangci-lint-$(GOLANGCI_VERSION)
+GOVULNCHECK_VERSION := v1.11.0
 
 .PHONY: help
 help: ## Show this help
@@ -16,6 +17,19 @@ build: ## Build the binary into ./bin
 
 # Not a secret: it only opens the database of docker-compose.yml.
 run migrate: export XMAPI_DATABASE__PASSWORD ?= xmapi
+
+.PHONY: up
+up: export VERSION := $(VERSION)
+up: ## Start everything in Docker and wait until it is ready
+	docker compose up -d --build --wait
+
+.PHONY: down
+down: ## Stop everything in Docker, the data stays
+	docker compose down
+
+.PHONY: token
+token: ## Print a token for "make up", ARGS='--sub me --ttl 5m'
+	@docker compose --progress quiet run --rm -T dev-keys token mint --private-key /keys/private.pem $(ARGS)
 
 .PHONY: db
 db: ## Start a local PostgreSQL in Docker
@@ -31,6 +45,10 @@ events: ## Print the events in the local Kafka, until Ctrl-C
 		--topic xm.companies.v1 --from-beginning \
 		--formatter-property print.headers=true --formatter-property print.key=true
 
+.PHONY: jaeger
+jaeger: ## Start Jaeger in Docker, for the traces of "make run"
+	docker compose up -d otel-collector
+
 .PHONY: migrate
 migrate: ## Create or update the tables of the local database
 	go run ./cmd/xmapi migrate up
@@ -39,8 +57,8 @@ migrate: ## Create or update the tables of the local database
 keys: ## Create the keys for development in ./dev if they are missing
 	@go run ./cmd/xmapi token keys
 
-.PHONY: token
-token: keys ## Print a token for development, ARGS='--sub me --ttl 5m'
+.PHONY: dev-token
+dev-token: keys ## Print a token for "make run", ARGS='--sub me --ttl 5m'
 	@go run ./cmd/xmapi token mint $(ARGS)
 
 .PHONY: run
@@ -62,6 +80,10 @@ test: ## Run the unit tests
 .PHONY: test-integration
 test-integration: ## Run all tests, also those that need Docker
 	go test -race -tags integration ./...
+
+.PHONY: vuln
+vuln: ## Look for known vulnerabilities in the code we use
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 FUZZTIME ?= 20s
 FUZZ_TARGETS := FuzzNewName FuzzNewDescription FuzzDecodeFields FuzzHandlers

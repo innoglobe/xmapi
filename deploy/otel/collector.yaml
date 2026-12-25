@@ -1,0 +1,19 @@
+# Local development only: takes the traces of the service and passes them on to
+# Jaeger. Another backend needs a change only here, not in the service.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+exporters:
+  otlp_grpc:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [otlp_grpc]

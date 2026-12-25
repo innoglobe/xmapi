@@ -1,4 +1,11 @@
-# Local development only.
+# Local development only. "docker compose up" starts everything and needs nothing
+# but Docker.
+x-xmapi: &xmapi
+  build:
+    context: .
+    args:
+      VERSION: ${VERSION:-dev}
+
 services:
   postgres:
     image: postgres:19
@@ -44,6 +51,29 @@ services:
       timeout: 3s
       retries: 60
 
+  # Creates the tables and exits.
+  migrate:
+    <<: *xmapi
+    command: migrate up
+    environment: &database
+      XMAPI_DATABASE__HOST: postgres
+      XMAPI_DATABASE__PASSWORD: xmapi
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Creates the keys for the tokens if they are missing, and exits. "make token"
+  # uses it too. A new volume belongs to root, so only root can write the keys.
+  # The API runs as another user and can read only the public one.
+  dev-keys:
+    <<: *xmapi
+    command: token keys --private-key /keys/private.pem
+    user: root
+    environment: &keys
+      XMAPI_AUTH__PUBLIC_KEY_FILE: /keys/public.pem
+    volumes:
+      - dev-keys:/keys
+
   # Creates the topic and exits. The partitions are for several consumers; the
   # events of one company always go to the same one.
   kafka-init:
@@ -55,6 +85,51 @@ services:
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092
       --create --if-not-exists --topic xm.companies.v1 --partitions 3 --replication-factor 1
 
+  api:
+    <<: *xmapi
+    command: serve --with-relay
+    environment:
+      <<: [*database, *keys]
+      XMAPI_KAFKA__BROKERS: kafka:19092
+      XMAPI_TELEMETRY__OTLP_ENDPOINT: otel-collector:4317
+      XMAPI_SHUTDOWN__DRAIN_DELAY: 0s # there is no load balancer to wait for
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - dev-keys:/keys:ro
+    stop_grace_period: 30s # more than the service allows itself, see "shutdown" in config.yaml
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+      dev-keys:
+        condition: service_completed_successfully
+      otel-collector:
+        condition: service_started # so it stops after the API and gets the last traces
+
+  # Takes the traces of the service. Without it the API still works.
+  otel-collector:
+    image: otel/opentelemetry-collector:0.167.0
+    volumes:
+      - ./deploy/otel/collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:4317:4317" # for "make run"
+    depends_on:
+      - jaeger
+
+  # Shows the traces: http://localhost:16686
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+
 volumes:
   postgres-data:
   kafka-data:
+  dev-keys:
