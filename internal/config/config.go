@@ -63,12 +63,12 @@ type Auth struct {
 // RateLimit bounds what a single client can send to one instance of the API. The
 // rates are requests per second.
 type RateLimit struct {
-	IPRate         int    `koanf:"ip_rate"`
-	IPBurst        int    `koanf:"ip_burst"`
-	SubjectRate    int    `koanf:"subject_rate"`
-	SubjectBurst   int    `koanf:"subject_burst"`
-	MaxKeys        int    `koanf:"max_keys"`
-	TrustedProxies string `koanf:"trusted_proxies"` // see Proxies
+	IPRate         int            `koanf:"ip_rate"`
+	IPBurst        int            `koanf:"ip_burst"`
+	SubjectRate    int            `koanf:"subject_rate"`
+	SubjectBurst   int            `koanf:"subject_burst"`
+	MaxKeys        int            `koanf:"max_keys"`
+	TrustedProxies []netip.Prefix `koanf:"trusted_proxies"`
 }
 
 // Database configures the connections to PostgreSQL.
@@ -90,7 +90,7 @@ type Database struct {
 
 // Kafka configures the connections to Kafka.
 type Kafka struct {
-	Brokers        string        `koanf:"brokers"` // host:port, separated by commas
+	Brokers        []string      `koanf:"brokers"`
 	Topic          string        `koanf:"topic"`
 	ProduceTimeout time.Duration `koanf:"produce_timeout"`
 	TLS            bool          `koanf:"tls"`
@@ -148,10 +148,13 @@ func Load(path string, environ []string) (Config, error) {
 		DecoderConfig: &mapstructure.DecoderConfig{
 			// A misspelled key must stop the service, not be ignored.
 			ErrorUnused: true,
-			// Environment variables are always strings.
+			// Environment variables are always strings, also for a list.
 			WeaklyTypedInput: true,
 			DecodeHook: mapstructure.ComposeDecodeHookFunc(
+				mapstructure.StringToWeakSliceHookFunc(","),
 				mapstructure.StringToTimeDurationHookFunc(),
+				// Must come before the next one, which accepts an empty network.
+				mapstructure.StringToNetIPPrefixHookFunc(),
 				mapstructure.TextUnmarshallerHookFunc(), // slog.Level
 			),
 		},
@@ -205,31 +208,13 @@ func (c Config) validate() error {
 }
 
 func (r RateLimit) validate() error {
-	_, err := r.Proxies()
 	return errors.Join(
 		checkPositive("rate_limit.ip_rate", r.IPRate),
 		checkPositive("rate_limit.ip_burst", r.IPBurst),
 		checkPositive("rate_limit.subject_rate", r.SubjectRate),
 		checkPositive("rate_limit.subject_burst", r.SubjectBurst),
 		checkPositive("rate_limit.max_keys", r.MaxKeys),
-		err,
 	)
-}
-
-// Proxies returns the networks in TrustedProxies.
-func (r RateLimit) Proxies() ([]netip.Prefix, error) {
-	if r.TrustedProxies == "" {
-		return nil, nil
-	}
-	var networks []netip.Prefix
-	for s := range strings.SplitSeq(r.TrustedProxies, ",") {
-		network, err := netip.ParsePrefix(strings.TrimSpace(s))
-		if err != nil {
-			return nil, errors.New("rate_limit.trusted_proxies: must be networks such as 10.0.0.0/8, separated by commas")
-		}
-		networks = append(networks, network)
-	}
-	return networks, nil
 }
 
 func (d Database) validate() error {
@@ -252,6 +237,7 @@ func (d Database) validate() error {
 
 func (k Kafka) validate() error {
 	errs := []error{
+		check(len(k.Brokers) > 0, "kafka.brokers", "must not be empty"),
 		// Events are saved with their topic. With a name that Kafka refuses, they
 		// could never be sent, not even after the setting is corrected.
 		check(validTopic(k.Topic), "kafka.topic", "must be 1 to 249 letters, digits, dots, dashes or underscores"),
@@ -259,7 +245,7 @@ func (k Kafka) validate() error {
 		check(slices.Contains([]string{"", "SCRAM-SHA-256", "SCRAM-SHA-512"}, k.SASLMechanism),
 			"kafka.sasl_mechanism", "must be empty, SCRAM-SHA-256 or SCRAM-SHA-512"),
 	}
-	for broker := range strings.SplitSeq(k.Brokers, ",") {
+	for _, broker := range k.Brokers {
 		errs = append(errs, checkAddr("kafka.brokers", broker))
 	}
 	if k.SASLMechanism != "" {

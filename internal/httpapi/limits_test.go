@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,7 +19,7 @@ import (
 // come through a proxy that is trusted.
 func newLimitedAPI(t *testing.T, cfg config.RateLimit) (http.Handler, *telemetry.Telemetry) {
 	t.Helper()
-	cfg.TrustedProxies = "192.0.2.0/24" // httptest uses it
+	cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} // httptest uses it
 	opts, _, tel := newOptions(t)
 	opts.Limits = newLimits(t, cfg, 100, tel.MeterProvider())
 	opts.Companies = company.NewService(companytest.NewStore(), testClock(), testIDs())
@@ -118,11 +119,9 @@ func TestChangesPerUser(t *testing.T) {
 func TestNewLimitsRejects(t *testing.T) {
 	t.Parallel()
 	_, _, tel := newOptions(t)
-	noKeys, badProxy := noLimits(), noLimits()
-	noKeys.MaxKeys, badProxy.TrustedProxies = 0, "nope"
-	for _, cfg := range []config.RateLimit{noKeys, badProxy} {
-		if _, err := NewLimits(cfg, 1, tel.MeterProvider()); err == nil {
-			t.Errorf("no error for %+v", cfg)
-		}
+	cfg := noLimits()
+	cfg.MaxKeys = 0
+	if _, err := NewLimits(cfg, 1, tel.MeterProvider()); err == nil {
+		t.Errorf("no error for %+v", cfg)
 	}
 }

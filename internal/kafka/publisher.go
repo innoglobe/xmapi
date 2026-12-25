@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -38,7 +37,7 @@ func NewPublisher(
 	// By default the client waits for the confirmation of all replicas, and its
 	// own retries neither repeat nor reorder messages.
 	opts := []kgo.Opt{
-		kgo.SeedBrokers(strings.Split(cfg.Brokers, ",")...),
+		kgo.SeedBrokers(cfg.Brokers...),
 		kgo.ClientID("xmapi"),
 		kgo.ProducerBatchCompression(kgo.ZstdCompression(), kgo.NoCompression()),
 		// Without this, a message that was sent but not confirmed ignores every

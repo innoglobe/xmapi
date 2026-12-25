@@ -21,7 +21,7 @@ import (
 
 // unreachable is a broker that nobody runs.
 func unreachable() config.Kafka {
-	return config.Kafka{Brokers: "127.0.0.1:1", ProduceTimeout: 200 * time.Millisecond}
+	return config.Kafka{Brokers: []string{"127.0.0.1:1"}, ProduceTimeout: 200 * time.Millisecond}
 }
 
 func newPublisher(t *testing.T, cfg config.Kafka, logger *slog.Logger) *Publisher {
@@ -90,7 +90,7 @@ func TestSecuritySettings(t *testing.T) {
 
 func TestNewPublisherRejectsBadBrokers(t *testing.T) {
 	t.Parallel()
-	_, err := NewPublisher(config.Kafka{Brokers: "host:port"}, nooptrace.NewTracerProvider(),
+	_, err := NewPublisher(config.Kafka{Brokers: []string{"host:port"}}, nooptrace.NewTracerProvider(),
 		propagation.TraceContext{}, slog.New(slog.DiscardHandler))
 	if err == nil || !strings.Contains(err.Error(), "kafka") {
 		t.Errorf("NewPublisher = %v, want an error about kafka", err)

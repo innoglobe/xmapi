@@ -122,8 +122,9 @@ nothing about HTTP, SQL or Kafka. The packages around it connect it to the outsi
 ## Configuration
 
 All settings and their defaults are in [config.yaml](config.yaml). Each can be changed with an environment variable:
-`http.read_timeout` becomes `XMAPI_HTTP__READ_TIMEOUT`. The two passwords come only from the environment:
-`XMAPI_DATABASE__PASSWORD` and `XMAPI_KAFKA__PASSWORD`. An unknown setting or a wrong value stops the start.
+`http.read_timeout` becomes `XMAPI_HTTP__READ_TIMEOUT`, and the values of a list are separated by commas, without
+spaces. The two passwords come only from the environment: `XMAPI_DATABASE__PASSWORD` and `XMAPI_KAFKA__PASSWORD`. An
+unknown setting or a wrong value stops the start.
 
 **In production**
 

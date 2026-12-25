@@ -4,8 +4,11 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +35,7 @@ func TestLoadDefaultFile(t *testing.T) {
 		},
 		Admin:     Admin{Addr: ":9090"},
 		Auth:      Auth{PublicKeyFile: "dev/public.pem", Issuer: "xmapi-dev", Audience: "xmapi"},
-		RateLimit: RateLimit{IPRate: 100, IPBurst: 200, SubjectRate: 50, SubjectBurst: 100, MaxKeys: 10_000},
+		RateLimit: RateLimit{IPRate: 100, IPBurst: 200, SubjectRate: 50, SubjectBurst: 100, MaxKeys: 10_000, TrustedProxies: []netip.Prefix{}},
 		Database: Database{
 			Host:                     "localhost",
 			Port:                     5432,
@@ -45,7 +48,7 @@ func TestLoadDefaultFile(t *testing.T) {
 			StatementTimeout:         3 * time.Second,
 			IdleInTransactionTimeout: 10 * time.Second,
 		},
-		Kafka: Kafka{Brokers: "localhost:9092", Topic: "xm.companies.v1", ProduceTimeout: 10 * time.Second},
+		Kafka: Kafka{Brokers: []string{"localhost:9092"}, Topic: "xm.companies.v1", ProduceTimeout: 10 * time.Second},
 		Relay: Relay{BatchSize: 100, PollInterval: 500 * time.Millisecond, Retention: 7 * 24 * time.Hour},
 		Shutdown: Shutdown{
 			DrainDelay: 5 * time.Second, HTTPTimeout: 10 * time.Second,
@@ -59,7 +62,7 @@ func TestLoadDefaultFile(t *testing.T) {
 			SampleRatio:  1,
 		},
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("config =\n%+v, want\n%+v", got, want)
 	}
 }
@@ -69,7 +72,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	got, err := Load(defaultFile, []string{
 		"XMAPI_HTTP__ADDR=127.0.0.1:18080",
 		"XMAPI_HTTP__MAX_HEADER_BYTES=1024",
-		"XMAPI_RATE_LIMIT__TRUSTED_PROXIES=10.0.0.0/8, fd00::/8",
+		"XMAPI_RATE_LIMIT__TRUSTED_PROXIES=10.0.0.0/8,fd00::/8",
 		"XMAPI_DATABASE__PASSWORD=12345",
 		"XMAPI_DATABASE__MAX_CONNS=5",
 		"XMAPI_KAFKA__BROKERS=one:9092,two:9092",
@@ -95,11 +98,11 @@ func TestLoadEnvOverrides(t *testing.T) {
 	}
 	want.HTTP.Addr = "127.0.0.1:18080"
 	want.HTTP.MaxHeaderBytes = 1024
-	want.RateLimit.TrustedProxies = "10.0.0.0/8, fd00::/8"
+	want.RateLimit.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}
 	want.Database.Password = "12345"
 	want.Database.MaxConns = 5
 	want.Kafka = Kafka{
-		Brokers: "one:9092,two:9092", Topic: "test_xm-companies.v1", ProduceTimeout: 10 * time.Second, TLS: true,
+		Brokers: []string{"one:9092", "two:9092"}, Topic: "test_xm-companies.v1", ProduceTimeout: 10 * time.Second, TLS: true,
 		SASLMechanism: "SCRAM-SHA-512", Username: "relay", Password: "hunter2",
 	}
 	want.Relay.BatchSize = 10
@@ -108,12 +111,8 @@ func TestLoadEnvOverrides(t *testing.T) {
 	want.Telemetry.OTLPEndpoint = ""
 	want.Telemetry.OTLPInsecure = false
 	want.Telemetry.SampleRatio = 0.25
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("config =\n%+v, want\n%+v", got, want)
-	}
-	proxies, err := got.RateLimit.Proxies()
-	if err != nil || len(proxies) != 2 || proxies[0].String() != "10.0.0.0/8" || proxies[1].String() != "fd00::/8" {
-		t.Errorf("proxies = %v, %v", proxies, err)
 	}
 }
 
@@ -191,6 +190,33 @@ func TestLoadRejects(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLoadLists(t *testing.T) {
+	t.Parallel()
+	content, err := os.ReadFile(defaultFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := strings.NewReplacer(
+		"trusted_proxies: []", `trusted_proxies: [10.0.0.0/8, "fd00::/8"]`,
+		"brokers: [localhost:9092]", "brokers:\n    - one:9092\n    - two:9092",
+	).Replace(string(content))
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil { //nolint:gosec // a temporary file
+		t.Fatal(err)
+	}
+	got, err := Load(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"one:9092", "two:9092"}; !slices.Equal(got.Kafka.Brokers, want) {
+		t.Errorf("brokers = %q, want %q", got.Kafka.Brokers, want)
+	}
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}
+	if !slices.Equal(got.RateLimit.TrustedProxies, want) {
+		t.Errorf("proxies = %v, want %v", got.RateLimit.TrustedProxies, want)
 	}
 }
 

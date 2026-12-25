@@ -26,10 +26,6 @@ type Limits struct {
 
 // NewLimits returns the limits of the API and registers their metrics.
 func NewLimits(cfg config.RateLimit, maxInFlight int, mp metric.MeterProvider) (*Limits, error) {
-	proxies, err := cfg.Proxies()
-	if err != nil {
-		return nil, err
-	}
 	clients, err := ratelimit.NewLimiter[netip.Prefix](cfg.IPRate, cfg.IPBurst, cfg.MaxKeys)
 	if err != nil {
 		return nil, err
@@ -51,7 +47,9 @@ func NewLimits(cfg config.RateLimit, maxInFlight int, mp metric.MeterProvider) (
 	if err := errors.Join(err1, err2); err != nil {
 		return nil, fmt.Errorf("creating metrics: %w", err)
 	}
-	return &Limits{proxies: proxies, clients: clients, actors: actors, inFlight: inFlight, rejected: rejected}, nil
+	return &Limits{
+		proxies: cfg.TrustedProxies, clients: clients, actors: actors, inFlight: inFlight, rejected: rejected,
+	}, nil
 }
 
 // limitClients refuses requests of a client that sends too many, before they

@@ -26,7 +26,7 @@ rate_limit: # per instance of the API; rates are requests per second, a burst ca
   subject_rate: 50 # changes of one user, the "sub" of the token
   subject_burst: 100
   max_keys: 10000 # how many addresses and how many users to remember
-  trusted_proxies: "" # networks whose X-Forwarded-For is believed, such as 10.0.0.0/8,fd00::/8
+  trusted_proxies: [] # networks whose X-Forwarded-For is believed, such as [10.0.0.0/8, "fd00::/8"]
 
 database: # PostgreSQL; the password comes only from XMAPI_DATABASE__PASSWORD
   host: localhost
@@ -42,7 +42,7 @@ database: # PostgreSQL; the password comes only from XMAPI_DATABASE__PASSWORD
   idle_in_transaction_timeout: 10s # after this, the server ends a transaction that does nothing
 
 kafka: # the password comes only from XMAPI_KAFKA__PASSWORD
-  brokers: localhost:9092 # host:port, separated by commas
+  brokers: [localhost:9092]
   topic: xm.companies.v1 # must exist; it is saved with each event, so a change applies only to new ones
   produce_timeout: 10s # how long to wait until Kafka has confirmed a batch
   tls: false # turn it on in production

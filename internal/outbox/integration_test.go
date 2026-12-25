@@ -88,7 +88,7 @@ func newService(t *testing.T, cfg config.Database, tp trace.TracerProvider) *com
 
 func newPublisher(t *testing.T, tp trace.TracerProvider) *kafka.Publisher {
 	t.Helper()
-	p, err := kafka.NewPublisher(config.Kafka{Brokers: broker.Addr, ProduceTimeout: 5 * time.Second},
+	p, err := kafka.NewPublisher(config.Kafka{Brokers: []string{broker.Addr}, ProduceTimeout: 5 * time.Second},
 		tp, propagation.TraceContext{}, slog.New(slog.NewTextHandler(t.Output(), nil)))
 	if err != nil {
 		t.Fatal(err)

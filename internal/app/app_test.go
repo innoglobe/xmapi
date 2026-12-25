@@ -49,7 +49,7 @@ func testConfig(t *testing.T) config.Config {
 		Database: config.Database{
 			Host: "127.0.0.1", Port: 1, Name: "xmapi", User: "xmapi", SSLMode: "disable", MaxConns: 2,
 		},
-		Kafka: config.Kafka{Brokers: "127.0.0.1:1", ProduceTimeout: testTimeout},
+		Kafka: config.Kafka{Brokers: []string{"127.0.0.1:1"}, ProduceTimeout: testTimeout},
 		Relay: config.Relay{BatchSize: 1, PollInterval: time.Second, Retention: time.Hour},
 		Shutdown: config.Shutdown{
 			HTTPTimeout: testTimeout, RelayTimeout: time.Second, TelemetryTimeout: time.Second,
@@ -432,7 +432,7 @@ func TestServePortInUse(t *testing.T) {
 func TestServeWithBadBrokers(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.Kafka.Brokers = "host:port"
+	cfg.Kafka.Brokers = []string{"host:port"}
 	err := Serve(t.Context(), cfg, everything, "v1", slog.New(slog.DiscardHandler))
 	if err == nil || !strings.Contains(err.Error(), "setting up the relay") {
 		t.Errorf("Serve = %v, want an error about the relay", err)
