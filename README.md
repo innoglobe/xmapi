@@ -149,6 +149,7 @@ unknown setting or a wrong value stops the start.
   both in one process.
 - Set `auth.public_key_file`, `auth.issuer` and `auth.audience` to those of your identity provider, and turn on TLS for
   the database and Kafka.
+- Run the container read-only and without extra privileges, as [docker-compose.yml](docker-compose.yml) does.
 - Port 9090 is internal. It has `/healthz`, `/readyz` and `/metrics`. The most important metric is
   `outbox_oldest_pending_age_seconds`: when it grows, events are not getting out.
 - On SIGTERM the service finishes the requests and events in progress, in at most 25 seconds.

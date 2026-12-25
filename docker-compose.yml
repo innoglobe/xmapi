@@ -5,6 +5,10 @@ x-xmapi: &xmapi
     context: .
     args:
       VERSION: ${VERSION:-dev}
+  # The service needs none of this, so nobody who breaks into it can use it.
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 
 services:
   postgres:
