@@ -16,6 +16,8 @@ info:
 
     **Errors** have the format of RFC 9457, `application/problem+json`. The `traceId` helps to find
     the request in the logs and traces.
+
+    Every response, also an error, has the header `X-Request-ID`.
 servers:
   - url: http://localhost:8080
     description: Local
@@ -60,6 +62,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "408":
+          $ref: "#/components/responses/TooSlow"
         "409":
           $ref: "#/components/responses/NameTaken"
         "413":
@@ -87,6 +91,7 @@ paths:
       tags: [Companies]
       operationId: getCompany
       summary: Read a company
+      description: "`HEAD` works too and gives only the headers."
       parameters:
         - name: If-None-Match
           in: header
@@ -166,6 +171,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "408":
+          $ref: "#/components/responses/TooSlow"
         "409":
           $ref: "#/components/responses/NameTaken"
         "412":
@@ -255,8 +262,9 @@ components:
       minLength: 1
       maxLength: 15
       description: >-
-        Unique; upper and lower case make no difference. Spaces around it are removed. Control
-        characters and invisible characters are not allowed.
+        Unique; upper and lower case make no difference. Spaces around it are removed before the
+        characters are counted. Control characters, invisible characters and all spaces other than
+        the normal one are not allowed.
       example: Acme
     Description:
       type: [string, "null"]
@@ -377,6 +385,11 @@ components:
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
+    TooSlow:
+      description: The body did not arrive in time
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
     TooLarge:
       description: The body has more than 64 KiB
       content:
@@ -415,7 +428,9 @@ components:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
     Unavailable:
-      description: The service is busy, or the database cannot be reached. Try again later.
+      description: >-
+        The service is busy, or the database cannot be reached. Try again later. In rare cases the
+        change was saved nevertheless: then a second POST gets 409.
       headers:
         Retry-After:
           description: How many seconds to wait
