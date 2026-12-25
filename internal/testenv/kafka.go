@@ -189,3 +189,23 @@ func (k *Kafka) Read(t *testing.T, topic string, visit func(*kgo.Record) (done b
 		}
 	}
 }
+
+// Count returns how many records a topic has had so far.
+func (k *Kafka) Count(t *testing.T, topic string) int {
+	t.Helper()
+	client, err := kgo.NewClient(kgo.SeedBrokers(k.Addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	offsets, err := kadm.NewClient(client).ListEndOffsets(t.Context(), topic)
+	if err == nil {
+		err = offsets.Error()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	offsets.Each(func(o kadm.ListedOffset) { n += int(o.Offset) })
+	return n
+}
