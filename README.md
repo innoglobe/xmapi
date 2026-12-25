@@ -60,25 +60,6 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
 ```
 </details>
 
-## Requirements
-
-| Asked for | Where it is |
-|---|---|
-| Create, patch, delete and get one company | [handlers.go](internal/httpapi/handlers.go), [service.go](internal/company/service.go) |
-| The attributes of a company | [values.go](internal/company/values.go), and again as constraints in the [database](migrations/00001_init.sql). The [table below](#api) lists them |
-| Unique name | A unique constraint, so it also holds for simultaneous requests |
-| Only authenticated users can create, update and delete | [auth.go](internal/httpapi/auth.go) |
-| Clear instructions | [Quick start](#quick-start), [Development](#development) |
-| Production ready | Time limits, request limits, health checks, a clean stop, logs, metrics and traces. See [Configuration](#configuration) |
-| **Plus:** an event for each change, with Kafka | [outbox.go](internal/postgres/outbox.go) saves it, [relay.go](internal/outbox/relay.go) sends it |
-| **Plus:** Docker image for production | [Dockerfile](Dockerfile): 32 MB, no shell, not root |
-| **Plus:** external services in Docker | [docker-compose.yml](docker-compose.yml) |
-| **Plus:** REST | [openapi.yaml](api/openapi.yaml) |
-| **Plus:** JWT | [verifier.go](internal/auth/verifier.go) |
-| **Plus:** integration tests | With a real PostgreSQL and Kafka, up to the [end-to-end test](internal/app/e2e_integration_test.go) |
-| **Plus:** linter | [.golangci.yml](.golangci.yml), also in the [CI](.github/workflows/ci.yml) |
-| **Plus:** configuration file | [config.yaml](config.yaml) |
-
 ## API
 
 | Attribute | In the API | Rules |
@@ -228,6 +209,7 @@ make jaeger             # optional, for the traces
 - **Features:** keys from the identity provider that change without a restart (JWKS), an `Idempotency-Key` for safe
   retries of `POST`, and a list of companies if somebody needs it.
 - **Tests:** a load test, and a check of all answers against the OpenAPI file.
-- **More traffic:** the API has no state, so more instances are enough at first. After that come read replicas and a
-  connection pooler for PostgreSQL. For more events, several relays can each take a fixed share of the companies, which
-  keeps the order.
+- **More traffic:** the API has no state, so more instances are enough at first. After that come read replicas and
+  PgBouncer. Each instance already has its own pool of connections; PgBouncer in front of PostgreSQL would let many
+  instances share a few. For more events, several relays can each take a fixed share of the companies, which keeps the
+  order.
