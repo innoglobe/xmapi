@@ -12,7 +12,7 @@ groups:
           description: Look at the state and the last log lines of the replica.
 
       # Only the leader reports waiting events. Without one, EventsAreLate is silent.
-      # If a leader disappears, the next one takes over after about 25 seconds.
+      # If a leader disappears, the next one takes over after about 20 seconds.
       - alert: NoRelayLeader
         expr: sum(outbox_relay_leader) < 1 or absent(outbox_relay_leader)
         for: 1m
@@ -21,7 +21,7 @@ groups:
           summary: Nobody sends events to Kafka
           description: Changes still work and their events are kept. Look at the relay and its connection to the database.
 
-      # During an outage of Kafka the age is measured only every 50 seconds.
+      # During an outage of Kafka the age is measured only after each try to send.
       - alert: EventsAreLate
         expr: max(outbox_oldest_pending_age_seconds) > 30
         for: 1m

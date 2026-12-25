@@ -156,7 +156,7 @@ func TestEndToEnd(t *testing.T) {
 		n++
 		return n == len(want)
 	})
-	expectMetricsOfAlerts(t, "http://"+adminAddr+"/metrics")
+	expectMetricsInUse(t, "http://"+adminAddr+"/metrics")
 
 	stop()
 	if err := receive(t, done, "the shutdown"); err != nil {
@@ -172,18 +172,27 @@ func TestEndToEnd(t *testing.T) {
 	}
 }
 
-// expectMetricsOfAlerts checks that the service reports everything that the alert
-// rules use. An alert on a metric that does not exist never fires.
-func expectMetricsOfAlerts(t *testing.T, url string) {
+// expectMetricsInUse checks that the service reports everything that the alert
+// rules and the dashboard use. An alert on a metric that does not exist never
+// fires, and its panel stays empty.
+func expectMetricsInUse(t *testing.T, url string) {
 	t.Helper()
-	alerts, err := os.ReadFile("../../deploy/prometheus/alerts.yml")
-	if err != nil {
-		t.Fatal(err)
+	var missing []string
+	for _, path := range []string{"prometheus/alerts.yml", "grafana/xmapi.json"} {
+		content, err := os.ReadFile("../../deploy/" + path) //nolint:gosec // the two files above
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := regexp.MustCompile(`\b(http|outbox|pgxpool|process|go)_\w+`).FindAllString(string(content), -1)
+		if len(names) == 0 {
+			t.Fatalf("found no metrics in %s", path)
+		}
+		missing = append(missing, names...)
 	}
-	missing := regexp.MustCompile(`\b(http|outbox|pgxpool)_\w+`).FindAllString(string(alerts), -1)
-	if len(missing) == 0 {
-		t.Fatal("found no metrics in alerts.yml")
-	}
+	// These appear only after something went wrong. Other tests have their names.
+	missing = slices.DeleteFunc(missing, func(name string) bool {
+		return name == "http_server_rejected_total" || name == "outbox_publish_errors_total"
+	})
 	// The relay measures the backlog only after it has sent the events.
 	for deadline := time.Now().Add(testTimeout); ; time.Sleep(20 * time.Millisecond) {
 		metrics := getBody(t, url)
@@ -192,7 +201,7 @@ func expectMetricsOfAlerts(t *testing.T, url string) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("alerts.yml uses %q, which the service does not report", missing)
+			t.Fatalf("the service does not report %q", missing)
 		}
 	}
 }

@@ -29,7 +29,7 @@ tests:
       - {series: 'up{job="xmapi", instance="b"}', values: 1x3 0x20}
     promql_expr_test:
       - {expr: *firing, eval_time: 90s, exp_samples: []}
-      - {expr: *firing, eval_time: 3m, exp_samples: [{labels: '{alertname="ServiceDown"}', value: 1}]}
+      - {expr: *firing, eval_time: 135s, exp_samples: [{labels: '{alertname="ServiceDown"}', value: 1}]}
 
   - name: there are no metrics at all
     interval: 15s
@@ -55,7 +55,7 @@ tests:
     input_series:
       - *up
       - *leader
-      - {series: 'outbox_oldest_pending_age_seconds{instance="a"}', values: 0x3 45x3 0x3 40x20}
+      - {series: 'outbox_oldest_pending_age_seconds{instance="a"}', values: 0x3 45x3 0x3 31x20}
     promql_expr_test:
       - {expr: *firing, eval_time: 105s, exp_samples: []}
       - {expr: *firing, eval_time: 5m, exp_samples: [{labels: '{alertname="EventsAreLate"}', value: 1}]}
@@ -70,13 +70,13 @@ tests:
     promql_expr_test:
       - {expr: 'count_over_time(ALERTS{alertstate="firing"}[20m])', eval_time: 20m, exp_samples: []}
 
-  - name: 2 % of the requests fail
+  - name: 1.1 % of the requests fail
     interval: 15s
     input_series:
       - *up
       - *leader
-      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="200"}', values: 0+98x80}
-      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="503"}', values: 0+2x80}
+      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="200"}', values: 0+989x80}
+      - {series: 'http_server_request_duration_seconds_count{http_response_status_code="503"}', values: 0+11x80}
     promql_expr_test:
       - {expr: *firing, eval_time: 4m, exp_samples: []}
       - {expr: *firing, eval_time: 6m, exp_samples: [{labels: '{alertname="TooManyErrors"}', value: 1}]}
@@ -90,16 +90,16 @@ tests:
       - {series: 'http_server_request_duration_seconds_bucket{le="0.25"}', values: 0+100x80}
       - {series: 'http_server_request_duration_seconds_bucket{le="+Inf"}', values: 0+100x80}
     promql_expr_test:
-      - {expr: *firing, eval_time: 9m, exp_samples: []}
+      - {expr: *firing, eval_time: 10m, exp_samples: []}
       - {expr: *firing, eval_time: 11m, exp_samples: [{labels: '{alertname="SlowRequests"}', value: 1}]}
 
-  - name: one of two replicas uses all its connections
+  - name: one of two replicas uses almost all its connections
     interval: 15s
     input_series:
       - *up
       - *leader
       - {series: 'pgxpool_acquired_connections{instance="a"}', values: 1x40}
-      - {series: 'pgxpool_acquired_connections{instance="b"}', values: 20x40}
+      - {series: 'pgxpool_acquired_connections{instance="b"}', values: 19x40}
       - {series: 'pgxpool_max_connections{instance="a"}', values: 20x40}
       - {series: 'pgxpool_max_connections{instance="b"}', values: 20x40}
     promql_expr_test:

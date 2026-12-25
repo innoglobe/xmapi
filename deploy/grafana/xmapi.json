@@ -573,7 +573,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "clamp_min((sum(http_server_request_duration_seconds_count{http_response_status_code=~\"400|404|405|409|412|413|415|422|499\"}) or vector(0)) - (sum(http_server_request_duration_seconds_count{http_response_status_code=~\"400|404|405|409|412|413|415|422|499\"} offset 1m) or vector(0)), 0)",
+          "expr": "clamp_min((sum(http_server_request_duration_seconds_count{http_response_status_code=~\"400|404|405|408|409|412|413|415|422|499\"}) or vector(0)) - (sum(http_server_request_duration_seconds_count{http_response_status_code=~\"400|404|405|408|409|412|413|415|422|499\"} offset 1m) or vector(0)), 0)",
           "legendFormat": "other mistakes of the caller (4xx)"
         },
         {
@@ -1425,7 +1425,7 @@
       "id": 18,
       "type": "table",
       "title": "Answers since the start",
-      "description": "Every request since the service was started. The path is empty if a limit refused the request, or if there is nothing at its path.",
+      "description": "Every request since the service was started. The path is empty if a limit refused the request, and / if there is nothing at its path.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
