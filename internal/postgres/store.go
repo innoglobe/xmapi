@@ -12,27 +12,32 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/innoglobe/xmapi/internal/company"
+	"github.com/innoglobe/xmapi/internal/config"
 )
+
+// answerTime is how much longer than statement_timeout a call waits for the
+// database. So normally the server ends a slow statement, and the connection can
+// be used again. This limit is for a server that does not answer any more.
+const answerTime = time.Second
 
 // Store is the company.Store in PostgreSQL. Every change is one transaction
 // that writes the company and its event. It is safe for concurrent use.
 type Store struct {
-	pool           *pgxpool.Pool
-	acquireTimeout time.Duration
-	topic          string
-	propagator     propagation.TextMapPropagator
+	pool       *pgxpool.Pool
+	cfg        config.Database
+	topic      string
+	propagator propagation.TextMapPropagator
 }
 
 var _ company.Store = (*Store)(nil)
 
-// NewStore returns a store that uses the given pool. A call waits at most
-// acquireTimeout for a free connection. The events go into the outbox with the
-// topic they are for, and with the trace of the request, which the propagator
-// writes.
+// NewStore returns a store that uses the given pool and the time limits of cfg.
+// The events go into the outbox with the topic they are for, and with the trace
+// of the request, which the propagator writes.
 func NewStore(
-	pool *pgxpool.Pool, acquireTimeout time.Duration, topic string, propagator propagation.TextMapPropagator,
+	pool *pgxpool.Pool, cfg config.Database, topic string, propagator propagation.TextMapPropagator,
 ) *Store {
-	return &Store{pool: pool, acquireTimeout: acquireTimeout, topic: topic, propagator: propagator}
+	return &Store{pool: pool, cfg: cfg, topic: topic, propagator: propagator}
 }
 
 // Get implements company.Store.
@@ -42,7 +47,9 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (company.Company, error) 
 		return company.Company{}, err
 	}
 	defer conn.Release()
-	c, err := queryCompany(ctx, conn, selectCompany, id)
+	queryCtx, cancel := s.withQueryLimit(ctx)
+	defer cancel()
+	c, err := queryCompany(queryCtx, conn, selectCompany, id)
 	if err != nil {
 		return company.Company{}, translate(ctx, err, conn.Conn().IsClosed())
 	}
@@ -51,7 +58,7 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (company.Company, error) 
 
 // Create implements company.Store.
 func (s *Store) Create(ctx context.Context, c company.Company, ev company.Event) error {
-	return s.inTx(ctx, func(tx pgx.Tx) error {
+	return s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return s.changeWithEvent(ctx, tx, ev, `
 			INSERT INTO companies (id, name, name_key, description, employees, registered, type,
 				version, created_at, updated_at)
@@ -67,7 +74,7 @@ func (s *Store) Update(
 	fn func(company.Company) (company.Company, company.Event, bool, error),
 ) (company.Company, error) {
 	var result company.Company
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
+	err := s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		cur, err := lockCompany(ctx, tx, id)
 		if err != nil {
 			return err
@@ -97,7 +104,7 @@ func (s *Store) Update(
 
 // Delete implements company.Store.
 func (s *Store) Delete(ctx context.Context, id uuid.UUID, fn func(company.Company) (company.Event, error)) error {
-	return s.inTx(ctx, func(tx pgx.Tx) error {
+	return s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		cur, err := lockCompany(ctx, tx, id)
 		if err != nil {
 			return err
@@ -118,13 +125,15 @@ func lockCompany(ctx context.Context, tx pgx.Tx, id uuid.UUID) (company.Company,
 
 // inTx runs fn in a transaction. It commits if fn succeeds and rolls back if
 // fn fails, and it returns the errors that company.Store promises.
-func (s *Store) inTx(ctx context.Context, fn func(pgx.Tx) error) error {
+func (s *Store) inTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
 	conn, err := s.acquire(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Release()
-	err = pgx.BeginFunc(ctx, conn, fn)
+	txCtx, cancel := s.withQueryLimit(ctx)
+	defer cancel()
+	err = pgx.BeginFunc(txCtx, conn, func(tx pgx.Tx) error { return fn(txCtx, tx) })
 	if e, ok := errors.AsType[domainError](err); ok {
 		return e.error
 	}
@@ -137,9 +146,9 @@ type domainError struct{ error }
 
 // acquire takes a connection from the pool. The wait has its own limit, so that
 // requests fail fast instead of piling up when the database cannot keep up. The
-// limit is not for the queries that follow: they run with the caller's context.
+// limit is not for the queries that follow: they have withQueryLimit.
 func (s *Store) acquire(ctx context.Context) (*pgxpool.Conn, error) {
-	acquireCtx, cancel := context.WithTimeout(ctx, s.acquireTimeout)
+	acquireCtx, cancel := context.WithTimeout(ctx, s.cfg.AcquireTimeout)
 	defer cancel()
 	conn, err := s.pool.Acquire(acquireCtx)
 	if err != nil {
@@ -147,4 +156,9 @@ func (s *Store) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 		return nil, translate(ctx, fmt.Errorf("getting a connection: %w", err), true)
 	}
 	return conn, nil
+}
+
+// withQueryLimit limits all statements of a call together.
+func (s *Store) withQueryLimit(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, s.cfg.StatementTimeout+answerTime)
 }

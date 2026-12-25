@@ -231,7 +231,7 @@ func TestQueriesAreTraced(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	pool := newPool(t, cfg, tp, noopmetric.NewMeterProvider())
-	s := NewStore(pool, cfg.AcquireTimeout, testTopic, propagation.TraceContext{})
+	s := NewStore(pool, cfg, testTopic, propagation.TraceContext{})
 
 	ctx, request := tp.Tracer("test").Start(t.Context(), "request")
 	c := companytest.Build(t, uuid.NewV7(), "Secret Name", "Widgets", 42, 1)

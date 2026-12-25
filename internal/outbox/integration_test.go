@@ -82,7 +82,7 @@ func newService(t *testing.T, cfg config.Database, tp trace.TracerProvider) *com
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	store := postgres.NewStore(pool, cfg.AcquireTimeout, companyTopic, propagation.TraceContext{})
+	store := postgres.NewStore(pool, cfg, companyTopic, propagation.TraceContext{})
 	return company.NewService(store, time.Now, uuid.NewV7)
 }
 

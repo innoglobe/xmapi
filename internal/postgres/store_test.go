@@ -61,7 +61,7 @@ const testTopic = "test.companies"
 func newStore(t *testing.T, cfg config.Database) *Store {
 	t.Helper()
 	pool := newPool(t, cfg, nooptrace.NewTracerProvider(), noopmetric.NewMeterProvider())
-	return NewStore(pool, cfg.AcquireTimeout, testTopic, propagation.TraceContext{})
+	return NewStore(pool, cfg, testTopic, propagation.TraceContext{})
 }
 
 func TestStoreWithoutDatabase(t *testing.T) {

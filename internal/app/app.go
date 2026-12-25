@@ -93,7 +93,7 @@ func Serve(ctx context.Context, cfg config.Config, parts Parts, version string, 
 		if err != nil {
 			return errors.Join(fmt.Errorf("starting api server: %w", err), s.adminListener.Close())
 		}
-		store := postgres.NewStore(pool, cfg.Database.AcquireTimeout, cfg.Kafka.Topic, tel.Propagator())
+		store := postgres.NewStore(pool, cfg.Database, cfg.Kafka.Topic, tel.Propagator())
 		s.api = httpapi.NewHandler(httpapi.Options{
 			Companies:      company.NewService(store, time.Now, uuid.NewV7),
 			Tokens:         tokens,

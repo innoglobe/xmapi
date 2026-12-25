@@ -21,6 +21,7 @@ import (
 
 	"github.com/innoglobe/xmapi/internal/company"
 	"github.com/innoglobe/xmapi/internal/company/companytest"
+	"github.com/innoglobe/xmapi/internal/config"
 	"github.com/innoglobe/xmapi/internal/testenv"
 )
 
@@ -118,7 +119,8 @@ func TestPoolIsFull(t *testing.T) {
 	s := newStore(t, cfg)
 	c := companytest.Create(t, s, "Acme")
 	// Same pool, but its connection is open now: the limit is only for waiting.
-	impatient := NewStore(s.pool, shortWait, testTopic, propagation.TraceContext{})
+	cfg.AcquireTimeout = shortWait
+	impatient := NewStore(s.pool, cfg, testTopic, propagation.TraceContext{})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -227,17 +229,9 @@ func TestConnectionLostDuringCommit(t *testing.T) {
 			t.Parallel()
 			cfg := server.NewDatabase(t)
 			healthy := newStore(t, cfg)
-			poolConfig := healthy.pool.Config()
-			poolConfig.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				conn, err := new(net.Dialer).DialContext(ctx, network, addr)
-				return &brokenCommit{Conn: conn, sendCommit: tt.committed}, err
-			}
-			pool, err := pgxpool.NewWithConfig(t.Context(), poolConfig)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer closePool(t, pool)
-			broken := NewStore(pool, cfg.AcquireTimeout, testTopic, propagation.TraceContext{})
+			broken := newStoreOver(t, cfg, func(conn net.Conn) net.Conn {
+				return &brokenCommit{Conn: conn, sendCommit: tt.committed}
+			})
 
 			c := companytest.Build(t, uuid.NewV7(), "Acme", "Widgets", 42, 1)
 			expectUnavailable(t, "Create", broken.Create(t.Context(), c, companytest.Event(c, company.Created)))
@@ -253,6 +247,25 @@ func TestConnectionLostDuringCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newStoreOver returns a store whose connections are changed by wrap.
+func newStoreOver(t *testing.T, cfg config.Database, wrap func(net.Conn) net.Conn) *Store {
+	t.Helper()
+	poolConfig := newStore(t, cfg).pool.Config()
+	poolConfig.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return wrap(conn), nil
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), poolConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closePool(t, pool) })
+	return NewStore(pool, cfg, testTopic, propagation.TraceContext{})
 }
 
 // brokenCommit is a connection that breaks during a commit: when the client
@@ -279,4 +292,57 @@ func (c *brokenCommit) Read(b []byte) (int, error) {
 		return 0, io.ErrUnexpectedEOF
 	}
 	return n, err
+}
+
+// If the machine of the database freezes or the network is cut, nothing tells
+// the client. It must not wait for ever.
+func TestDatabaseStopsAnswering(t *testing.T) {
+	t.Parallel()
+	cfg := server.NewDatabase(t)
+	cfg.StatementTimeout = shortWait
+	var silent atomic.Bool
+	s := newStoreOver(t, cfg, func(conn net.Conn) net.Conn { return silentConn{conn, &silent} })
+	c := companytest.Create(t, s, "Acme")
+	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
+	other := companytest.Build(t, uuid.NewV7(), "Other", "Widgets", 42, 1)
+
+	for name, call := range map[string]func(context.Context) error{
+		"Get": func(ctx context.Context) error {
+			_, err := s.Get(ctx, c.ID)
+			return err
+		},
+		"Create": func(ctx context.Context) error {
+			return s.Create(ctx, other, companytest.Event(other, company.Created))
+		},
+		"Update": func(ctx context.Context) error {
+			_, err := s.Update(ctx, c.ID, changeTo(next, companytest.Event(next, company.Updated)))
+			return err
+		},
+		"Delete": func(ctx context.Context) error {
+			return s.Delete(ctx, c.ID, func(company.Company) (company.Event, error) {
+				return companytest.Event(c, company.Deleted), nil
+			})
+		},
+	} {
+		companytest.Expect(t, s, c) // opens a connection and shows that nothing has changed
+		silent.Store(true)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		expectUnavailable(t, name, call(ctx))
+		cancel()
+		silent.Store(false)
+	}
+}
+
+// silentConn is a connection on which nothing arrives any more, without an
+// error, while silent is true.
+type silentConn struct {
+	net.Conn
+	silent *atomic.Bool
+}
+
+func (c silentConn) Write(b []byte) (int, error) {
+	if c.silent.Load() {
+		return len(b), nil
+	}
+	return c.Conn.Write(b)
 }
