@@ -31,7 +31,7 @@ func TestLoadDefaultFile(t *testing.T) {
 			WriteTimeout:      15 * time.Second,
 			IdleTimeout:       time.Minute,
 			MaxHeaderBytes:    16 << 10,
-			MaxInFlight:       100,
+			MaxInFlight:       500,
 		},
 		Admin:     Admin{Addr: ":9090"},
 		Auth:      Auth{PublicKeyFile: "dev/public.pem", Issuer: "xmapi-dev", Audience: "xmapi"},
