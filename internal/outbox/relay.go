@@ -43,8 +43,9 @@ type Session interface {
 	// Pending returns the oldest messages that are not marked as published.
 	Pending(ctx context.Context, limit int) ([]Message, error)
 
-	// MarkPublished must fail if this session is not the leader any more.
-	MarkPublished(ctx context.Context, ids []int64) error
+	// MarkPublished must fail if this session is not the leader any more. It
+	// returns how long each message has waited, in any order.
+	MarkPublished(ctx context.Context, ids []int64) (delays []time.Duration, err error)
 
 	// DeletePublished deletes some of the messages that were published longer
 	// ago than retention. It reports whether there may be more.
@@ -177,9 +178,11 @@ func (r *Relay) lead(ctx, work context.Context, s Session, reconnect *backoff) e
 		errs := r.publisher.Publish(work, msgs)
 		ids, failed, cause := split(msgs, errs)
 		if len(ids) > 0 {
-			if err := s.MarkPublished(work, ids); err != nil {
+			delays, err := s.MarkPublished(work, ids)
+			if err != nil {
 				return err
 			}
+			r.metrics.addDelivered(work, delays)
 			reconnect.reset()
 		}
 		if failed == 0 {

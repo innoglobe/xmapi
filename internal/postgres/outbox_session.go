@@ -100,14 +100,24 @@ func (s *OutboxSession) Pending(ctx context.Context, limit int) ([]outbox.Messag
 	return msgs, nil
 }
 
-// MarkPublished implements outbox.Session.
-func (s *OutboxSession) MarkPublished(ctx context.Context, ids []int64) error {
+// MarkPublished implements outbox.Session. The database measures how long the
+// events have waited, because the clocks of two machines never quite agree.
+func (s *OutboxSession) MarkPublished(ctx context.Context, ids []int64) ([]time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
 	defer cancel()
-	if _, err := s.conn.Exec(ctx, "UPDATE outbox SET published_at = now() WHERE id = ANY($1)", ids); err != nil {
-		return fmt.Errorf("marking published events: %w", err)
+	rows, err := s.conn.Query(ctx, `
+		UPDATE outbox
+		SET published_at = now()
+		WHERE id = ANY($1)
+		RETURNING published_at - created_at`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("marking published events: %w", err)
 	}
-	return nil
+	delays, err := pgx.CollectRows(rows, pgx.RowTo[time.Duration])
+	if err != nil {
+		return nil, fmt.Errorf("marking published events: %w", err)
+	}
+	return delays, nil
 }
 
 // DeletePublished implements outbox.Session. The age is checked after the oldest

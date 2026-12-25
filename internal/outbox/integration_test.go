@@ -463,10 +463,10 @@ func (s crashingSession) TryLead(ctx context.Context) (bool, error) {
 	return leader, err
 }
 
-func (s crashingSession) MarkPublished(context.Context, []int64) error {
+func (s crashingSession) MarkPublished(context.Context, []int64) ([]time.Duration, error) {
 	s.Close()
 	close(s.crashed)
-	return errors.New("crashed")
+	return nil, errors.New("crashed")
 }
 
 func TestLeaderCrashes(t *testing.T) {

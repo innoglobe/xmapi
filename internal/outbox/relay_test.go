@@ -100,15 +100,15 @@ func (s *session) Pending(_ context.Context, limit int) ([]Message, error) {
 	return slices.Clone(s.db.waiting[:min(limit, len(s.db.waiting))]), nil
 }
 
-func (s *session) MarkPublished(ctx context.Context, ids []int64) error {
+func (s *session) MarkPublished(ctx context.Context, ids []int64) ([]time.Duration, error) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	if s.db.failing("MarkPublished") || ctx.Err() != nil || s.db.leader != s {
-		return errDown
+		return nil, errDown
 	}
 	s.db.marked = append(s.db.marked, ids...)
 	s.db.waiting = slices.DeleteFunc(s.db.waiting, func(m Message) bool { return slices.Contains(ids, m.ID) })
-	return nil
+	return slices.Repeat([]time.Duration{3 * time.Second}, len(ids)), nil
 }
 
 func (s *session) DeletePublished(context.Context, time.Duration) (bool, error) {
@@ -467,7 +467,13 @@ func TestMetrics(t *testing.T) {
 		reader := sdkmetric.NewManualReader()
 		db := &database{leader: &session{}} // another relay leads
 		db.add(messages("a", "b")...)
-		r := newRelay(t, db, publishFunc(func(context.Context, Message) error { return errDown }))
+		var brokerUp atomic.Bool
+		r := newRelay(t, db, publishFunc(func(context.Context, Message) error {
+			if brokerUp.Load() {
+				return nil
+			}
+			return errDown
+		}))
 		var err error
 		if r.metrics, err = newMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))); err != nil {
 			t.Fatal(err)
@@ -489,8 +495,16 @@ func TestMetrics(t *testing.T) {
 		expect("leader", map[string]float64{
 			"outbox.relay.leader": 1, "outbox.pending": 2, "outbox.oldest_pending_age": 90, "outbox.publish.errors": 2,
 		})
+		brokerUp.Store(true)
+		time.Sleep(minBackoff)
+		expect("delivered", map[string]float64{
+			"outbox.relay.leader": 1, "outbox.pending": 2, "outbox.oldest_pending_age": 90, // not measured again yet
+			"outbox.publish.errors": 2, "outbox.delivery.duration": 6,
+		})
 		stop()
-		expect("stopped", map[string]float64{"outbox.relay.leader": 0, "outbox.publish.errors": 2})
+		expect("stopped", map[string]float64{
+			"outbox.relay.leader": 0, "outbox.publish.errors": 2, "outbox.delivery.duration": 6,
+		})
 	})
 }
 
@@ -510,6 +524,8 @@ func collect(t *testing.T, reader sdkmetric.Reader) map[string]float64 {
 				values[m.Name] = d.DataPoints[0].Value
 			case metricdata.Sum[int64]:
 				values[m.Name] = float64(d.DataPoints[0].Value)
+			case metricdata.Histogram[float64]:
+				values[m.Name] = d.DataPoints[0].Sum
 			}
 		}
 	}

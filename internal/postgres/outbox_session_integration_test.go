@@ -64,7 +64,7 @@ func TestOnlyOneSessionLeads(t *testing.T) {
 			t.Fatal("the second session never became the leader")
 		}
 	}
-	if err := first.MarkPublished(t.Context(), []int64{1}); err == nil {
+	if _, err := first.MarkPublished(t.Context(), []int64{1}); err == nil {
 		t.Error("the old leader could still mark events")
 	}
 }
@@ -112,8 +112,17 @@ func TestPendingAndMarkPublished(t *testing.T) {
 		t.Errorf("Pending =\n%+v, want\n%+v", msgs, want)
 	}
 
-	if err := s.MarkPublished(t.Context(), []int64{1, 3, 4}); err != nil {
+	testenv.Exec(t, conn, "UPDATE outbox SET created_at = now() - interval '25 hours' WHERE id = 3")
+	delays, err := s.MarkPublished(t.Context(), []int64{1, 3, 4})
+	if err != nil {
 		t.Fatal(err)
+	}
+	for i := range delays {
+		delays[i] = delays[i].Truncate(time.Hour)
+	}
+	slices.Sort(delays)
+	if want := []time.Duration{time.Hour, time.Hour, 25 * time.Hour}; !slices.Equal(delays, want) {
+		t.Errorf("delays = %v, want %v", delays, want)
 	}
 	if got, want := pendingIDs(t, s, 10), []int64{2, 5}; !slices.Equal(got, want) {
 		t.Errorf("pending = %v, want %v", got, want)
@@ -134,7 +143,7 @@ func TestPendingFindsLateCommits(t *testing.T) {
 	if got, want := pendingIDs(t, s, 10), []int64{2}; !slices.Equal(got, want) {
 		t.Fatalf("pending = %v, want %v", got, want)
 	}
-	if err := s.MarkPublished(t.Context(), []int64{2}); err != nil {
+	if _, err := s.MarkPublished(t.Context(), []int64{2}); err != nil {
 		t.Fatal(err)
 	}
 	testenv.Exec(t, slow, "COMMIT")
