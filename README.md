@@ -8,10 +8,11 @@ as an event to Kafka. No event is lost when Kafka is down or the service crashes
 You need Docker with Compose, and `make` for the short commands. Go is not needed.
 
 ```sh
-docker compose up
+docker compose up -d --build --wait   # or: make up
 ```
 
-The first start downloads the images. When the log says `relay is the leader`, open a second terminal:
+The first start downloads the images. When the command ends, everything is ready. These ports of your machine must be
+free: 3000, 4317, 5432, 8080, 9090, 9091, 9092 and 16686.
 
 ```sh
 TOKEN=$(make -s token)   # valid for one hour
@@ -40,7 +41,7 @@ curl -i -X DELETE localhost:8080/v1/companies/$ID -H "Authorization: Bearer $TOK
 - **Load tests:** this local setup has practically no limit of requests per client, and it records every trace, which
   costs some speed. `make run` uses the limits of [config.yaml](config.yaml): 100 requests per second for one address.
 - **Check everything at once:** `make smoke` creates and deletes a company and looks for its two events.
-- **Stop:** Ctrl-C, or `make down`. The data stays. `docker compose down -v` deletes it.
+- **Stop:** `make down`, or `docker compose down`. The data stays. `docker compose down -v` deletes it.
 
 <details>
 <summary>Without <code>make</code></summary>
@@ -95,8 +96,11 @@ Each answer also has `version`, `createdAt` and `updatedAt`.
 - **Versions:** each company has a version, which is also its `ETag`. Send it in `If-Match`, and your change is refused
   with 412 if somebody else was faster.
 - **Errors** have one format (RFC 9457) and list all fields that break a rule at once. Only a wrong JSON type, such as
-  text instead of a number, is reported alone and first. Each error has a `traceId`, which finds the request in the logs
-  and in Jaeger.
+  text instead of a number, and fields that the server sets, such as `id`, are reported alone and first. Each error has a
+  `traceId`, which finds the request in the logs and in Jaeger.
+- **Trying again:** a 503 can also mean that the change was saved, but the answer from the database got lost. A `PATCH`
+  or a `DELETE` can simply be sent again. A second `POST` gets 409 if the first one was saved, because the name is
+  unique, so a company is never created twice.
 
 ## How it works
 
@@ -116,9 +120,18 @@ go out.
 
 - Every event arrives at least once, on the topic `xm.companies.v1`.
 - The events of one company first arrive in the order of the changes.
-- After a failure, events can arrive again, also older ones. So a consumer applies an event only if its `version` is
+- After a failure, events can arrive again, also older ones. They keep their `id` and their `version`. So a consumer applies an event only if its `version` is
   greater than the last one it has seen for that company. It must also remember the version of deleted companies.
   Otherwise a repeated event could bring one back.
+
+**If something fails**
+
+| What fails | What happens |
+|---|---|
+| Kafka is down, or refuses an event | The event stays in the outbox and is sent again until Kafka has confirmed it |
+| The relay crashes | The next one starts with the oldest event that is not marked as sent. An event that was sent but not marked yet is sent twice |
+| A consumer crashes | Kafka remembers its position, so it goes on from there. It should save its position after its work, not before |
+| A consumer has lost its data | It reads the topic from the beginning, as far back as Kafka keeps it. The service can also send the events of the last 7 days (`relay.retention`) again: `UPDATE outbox SET published_at = NULL WHERE ...` |
 
 Events are in the CloudEvents format and contain the complete company and who made the change. An update also names the
 changed fields: [an example](internal/cloudevent/testdata/updated.json).
@@ -138,7 +151,7 @@ nothing about HTTP, SQL or Kafka. The packages around it connect it to the outsi
 | Go's own HTTP router and UUIDs | A framework | They do all that is needed, with fewer dependencies |
 | JSON Merge Patch | `PUT`, or JSON Patch | Simple for a flat object, and it can tell "not sent" from `null` |
 | Tokens signed with a key pair (ES256) | A shared secret | The service has only the public key, so nobody can make tokens with what it knows |
-| Request limits in the service | Only at the gateway | One client or a sudden peak cannot use up the database connections |
+| Request limits in the service | Only at the gateway | One client cannot take everything, and a sudden peak gets a quick 503 instead of a long wait |
 | No cache | Redis | Reading by ID is already fast, and a cache can return old data. `ETag` saves sending the same answer again |
 
 ## Configuration
@@ -153,17 +166,20 @@ unknown setting or a wrong value stops the start.
 - Run `xmapi migrate up` first, then `xmapi serve` and `xmapi relay` as separate deployments. Only the local setup runs
   both in one process.
 - Create the Kafka topic first, with 3 replicas and `min.insync.replicas=2`. With fewer, the loss of one Kafka server can
-  lose events that were already confirmed.
+  lose events that were already confirmed. Choose enough partitions at the start: adding some later sends a company to
+  another partition, and its new events could overtake the old ones.
 - Set `auth.public_key_file`, `auth.issuer` and `auth.audience` to those of your identity provider, and turn on TLS for
   the database and Kafka.
 - The API speaks plain HTTP, so TLS must end at the gateway in front of it.
 - Behind a gateway or load balancer, set `rate_limit.trusted_proxies` to its network. Otherwise all clients together
   share the limit of one address.
-- Each API instance opens up to 20 database connections (`database.max_conns`) and each relay one. All together must stay
+- Each API instance opens up to 20 database connections (`database.max_conns`) and each relay two. All together must stay
   below `max_connections` of PostgreSQL, also while old and new instances run side by side.
 - On Kubernetes, set `enableServiceLinks: false`. For a Service with the name `xmapi`, Kubernetes otherwise adds variables
   such as `XMAPI_PORT`, and the service refuses to start because it does not know that setting.
 - Run the container read-only and without extra privileges, as [docker-compose.yml](docker-compose.yml) does.
+- The log contains the address of each client and the name of who changes something. Keep it only as long as your rules
+  for personal data allow.
 - Port 9090 is internal. It has `/healthz`, `/readyz` and `/metrics`. The most important metric is
   `outbox_oldest_pending_age_seconds`: when it grows, events are not getting out.
 - On SIGTERM the service finishes the requests and events in progress, in at most 25 seconds.
