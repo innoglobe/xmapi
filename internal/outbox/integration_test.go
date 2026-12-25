@@ -454,6 +454,31 @@ func TestTopicIsMissing(t *testing.T) {
 	}
 }
 
+// Somebody deletes the topic and creates it again. For Kafka that is another
+// topic with the same name.
+func TestTopicIsReplaced(t *testing.T) {
+	t.Parallel()
+	cfg, topic := database.NewDatabase(t), "replaced-"+uuid.NewV7().String()
+	conn := testenv.Connect(t, cfg)
+	if err := broker.CreateTopic(t.Context(), topic); err != nil {
+		t.Fatal(err)
+	}
+	publisher := watchedPublisher{newPublisher(t, nooptrace.NewTracerProvider()), make(chan struct{}, 1)}
+	startRelay(t, connectTo(cfg), publisher)
+	testenv.Exec(t, conn, insertEvent, topic, "a")
+	readKey(t, topic, "a", 1)
+
+	if err := broker.DeleteTopic(t.Context(), topic); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Exec(t, conn, insertEvent, topic, "b")
+	receive(t, publisher.failed, "the first failure")
+	if err := broker.CreateTopic(t.Context(), topic); err != nil {
+		t.Fatal(err)
+	}
+	readKey(t, topic, "b", 1)
+}
+
 // crashingSession belongs to a relay that dies at the worst moment: Kafka has
 // confirmed its first batch, but the batch is not marked yet.
 type crashingSession struct {

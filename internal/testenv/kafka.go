@@ -130,6 +130,17 @@ func (k *Kafka) CreateTopic(ctx context.Context, name string) error {
 	return err
 }
 
+// DeleteTopic deletes a topic.
+func (k *Kafka) DeleteTopic(ctx context.Context, name string) error {
+	client, err := kgo.NewClient(kgo.SeedBrokers(k.Addr))
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	_, err = kadm.NewClient(client).DeleteTopic(ctx, name)
+	return err
+}
+
 // Restart kills the broker, calls meanwhile and starts the broker again. Tests
 // that run at the same time lose the broker too.
 func (k *Kafka) Restart(t *testing.T, meanwhile func()) {

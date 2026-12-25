@@ -4,10 +4,13 @@ package kafka
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
@@ -85,10 +88,17 @@ func (p *Publisher) Publish(ctx context.Context, msgs []outbox.Message) []error 
 		position[records[i]] = i
 	}
 	errs := make([]error, len(msgs))
+	var replaced []string
 	// The results come in the order in which the partitions were confirmed.
 	for _, result := range p.client.ProduceSync(sendCtx, records...) {
 		errs[position[result.Record]] = result.Err
+		if topic := result.Record.Topic; errors.Is(result.Err, kerr.UnknownTopicID) && !slices.Contains(replaced, topic) {
+			replaced = append(replaced, topic)
+		}
 	}
+	// Somebody has deleted these topics, and maybe created them again. The client
+	// would look for the old ones for ever, so it must forget them.
+	p.client.PurgeTopicsFromProducing(replaced...)
 	return errs
 }
 

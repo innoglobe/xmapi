@@ -66,6 +66,20 @@ func TestPublishEndsWithTheContext(t *testing.T) {
 	}
 }
 
+// An event may be marked as sent only if all replicas have it. The client's own
+// retries must neither repeat nor reorder events. These are the defaults of the
+// client, and nothing here may change them.
+func TestDeliverySettings(t *testing.T) {
+	t.Parallel()
+	client := newPublisher(t, unreachable(), slog.New(slog.DiscardHandler)).client
+	if got := client.OptValue(kgo.RequiredAcks); got != kgo.AllISRAcks() {
+		t.Errorf("acks = %v, want all replicas", got)
+	}
+	if disabled := client.OptValue(kgo.DisableIdempotentWrite); disabled != false {
+		t.Errorf("idempotent writes are disabled: %v", disabled)
+	}
+}
+
 // There is no test against a broker with TLS or a login. This one checks that
 // the settings reach the client.
 func TestSecuritySettings(t *testing.T) {
