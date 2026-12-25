@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,4 +179,73 @@ func traceOf(r *kgo.Record) string {
 		}
 	}
 	return ""
+}
+
+// A frozen database must hold up neither a request nor the stop.
+func TestFrozenDatabase(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	cfg.Database = postgresServer.NewDatabase(t)
+	cfg.Database.StatementTimeout = 100 * time.Millisecond
+	var frozen atomic.Bool
+	proxy := listen(t)
+	defer proxy.Close()
+	go forward(proxy, net.JoinHostPort(cfg.Database.Host, strconv.Itoa(cfg.Database.Port)), &frozen)
+	addr := proxy.Addr().(*net.TCPAddr) //nolint:errcheck,forcetypeassert // it listens on TCP
+	cfg.Database.Host, cfg.Database.Port = addr.IP.String(), addr.Port
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan error, 1)
+	logs := &syncBuffer{}
+	go func() { done <- Serve(ctx, cfg, Parts{API: true}, "v1", telemetry.NewLogger(logs, slog.LevelInfo)) }()
+	apiAddr, adminAddr := waitForAddrs(t, logs)
+	waitForStatus(t, "http://"+adminAddr+"/readyz", http.StatusOK)
+
+	url := "http://" + apiAddr + "/v1/companies/00000000-0000-0000-0000-0000000000ff"
+	if got := get(t.Context(), url); got != http.StatusNotFound {
+		t.Errorf("before: status = %d, want 404", got)
+	}
+	frozen.Store(true)
+	if got := get(t.Context(), url); got != http.StatusServiceUnavailable {
+		t.Errorf("frozen: status = %d, want 503", got)
+	}
+	stop()
+	if err := receive(t, done, "the shutdown"); err != nil { // waits less than pgx does
+		t.Errorf("Serve = %v, want nil", err)
+	}
+}
+
+// forward passes connections on to addr. While frozen is true it still accepts
+// everything, but nothing arrives, as if the machine behind it was frozen.
+func forward(l net.Listener, addr string, frozen *atomic.Bool) {
+	pass := func(dst, src net.Conn) {
+		defer dst.Close()
+		_, _ = io.Copy(freezer{dst, frozen}, src)
+	}
+	for {
+		client, err := l.Accept()
+		if err != nil {
+			return // the test is over
+		}
+		server, err := new(net.Dialer).DialContext(context.Background(), "tcp", addr)
+		if err != nil {
+			_ = client.Close()
+			continue
+		}
+		go pass(server, client)
+		go pass(client, server)
+	}
+}
+
+type freezer struct {
+	io.Writer
+	frozen *atomic.Bool
+}
+
+func (f freezer) Write(b []byte) (int, error) {
+	if f.frozen.Load() {
+		return len(b), nil
+	}
+	return f.Writer.Write(b)
 }

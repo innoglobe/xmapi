@@ -24,6 +24,11 @@ import (
 	"github.com/innoglobe/xmapi/internal/telemetry"
 )
 
+// closeTimeout limits the closing of the database connections. If a query was
+// given up because the database did not answer, pgx keeps trying to say goodbye
+// for 15 seconds, and we would be killed before the end of our own stop.
+const closeTimeout = time.Second
+
 // Parts selects what Serve runs. The admin server always runs.
 type Parts struct {
 	API   bool
@@ -49,9 +54,11 @@ func Serve(ctx context.Context, cfg config.Config, parts Parts, version string, 
 	if err != nil {
 		return fmt.Errorf("setting up the database: %w", err)
 	}
-	defer pool.Close() // for a failed start; closing it twice is fine
+	// Only once, because the deferred call is for a failed start.
+	closePool := sync.OnceFunc(func() { closeInTime(ctx, logger, pool.Close) })
+	defer closePool()
 
-	s := service{cfg: cfg, logger: logger, tel: tel, db: pool}
+	s := service{cfg: cfg, logger: logger, tel: tel, pingDB: pool.Ping, closeDB: closePool}
 	if parts.Relay {
 		publisher, err := kafka.NewPublisher(cfg.Kafka, tel.TracerProvider(), tel.Propagator(), logger)
 		if err != nil {
@@ -121,17 +128,12 @@ type service struct {
 	cfg           config.Config
 	logger        *slog.Logger
 	tel           *telemetry.Telemetry
-	db            database
+	pingDB        func(context.Context) error
+	closeDB       func()
 	adminListener net.Listener
 	api           http.Handler // nil if the API does not run here
 	apiListener   net.Listener
 	relay         func(context.Context) // runs until its context ends; nil if the relay does not run here
-}
-
-// database is the part of the connection pool that the lifecycle needs.
-type database interface {
-	Ping(ctx context.Context) error
-	Close()
 }
 
 func (s service) run(ctx context.Context) error {
@@ -183,7 +185,7 @@ func (s service) run(ctx context.Context) error {
 	relay.Wait()
 
 	// 4. Close the database connections. Nothing needs them any more.
-	s.db.Close()
+	s.closeDB()
 
 	// 5. Send the last spans. A missing collector is not a failed shutdown.
 	telCtx, cancelTel := context.WithTimeout(ctx, s.cfg.Shutdown.TelemetryTimeout)
@@ -202,11 +204,26 @@ func (s service) run(ctx context.Context) error {
 // pingDatabase logs why the database cannot be reached, because /readyz does
 // not say it.
 func (s service) pingDatabase(ctx context.Context) error {
-	err := s.db.Ping(ctx)
+	err := s.pingDB(ctx)
 	if err != nil {
 		s.logger.WarnContext(ctx, "database unavailable", slog.Any("error", err))
 	}
 	return err
+}
+
+// closeInTime waits at most closeTimeout for closePool. What is still open then
+// ends with the process.
+func closeInTime(ctx context.Context, logger *slog.Logger, closePool func()) {
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		closePool()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(closeTimeout):
+		logger.WarnContext(ctx, "the database does not answer, so its connections are not closed properly")
+	}
 }
 
 // stopAPI waits for the requests in progress. When the time is up it cancels
