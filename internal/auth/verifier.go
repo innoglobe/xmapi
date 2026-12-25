@@ -6,6 +6,7 @@ package auth
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -62,10 +63,16 @@ func NewVerifier(cfg config.Auth) (*Verifier, error) {
 }
 
 // Verify returns who a token belongs to. The error says why a token is not valid.
-// It never contains the token, so it can be logged.
+// It can quote a part of the claims, but nobody could use it as a token, so it
+// can be logged.
 func (v *Verifier) Verify(token string) (Caller, error) {
 	var c claims
-	_, err := v.parser.ParseWithClaims(token, &c, func(*jwt.Token) (any, error) { return v.key, nil })
+	_, err := v.parser.ParseWithClaims(token, &c, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Header["crit"]; ok { // RFC 7515, section 4.1.11
+			return nil, errors.New("the token needs an extension that we do not have")
+		}
+		return v.key, nil
+	})
 	if err != nil {
 		return Caller{}, fmt.Errorf("checking token: %w", err)
 	}
@@ -76,6 +83,13 @@ func (v *Verifier) Verify(token string) (Caller, error) {
 type claims struct {
 	jwt.RegisteredClaims
 	Scope string `json:"scope,omitempty"` // separated by spaces
+}
+
+// UnmarshalJSON is called by the parser, which would otherwise also read "SCOPE"
+// as the scope, and take the last one of two subjects.
+func (c *claims) UnmarshalJSON(data []byte) error {
+	type plain claims // without this method
+	return json.Unmarshal(data, (*plain)(c))
 }
 
 // Validate is called by the parser, in addition to its own checks. The subject

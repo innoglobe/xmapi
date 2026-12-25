@@ -5,10 +5,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -142,6 +144,41 @@ func TestVerify(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// The names of claims are exact. A token must also not have one twice, because
+// somebody else may have checked the other one.
+func TestClaimNamesAreExact(t *testing.T) {
+	t.Parallel()
+	idp := newIssuer(t, elliptic.P256())
+	v, err := NewVerifier(idp.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	verify := func(header, payload string) (Caller, error) {
+		encode := base64.RawURLEncoding.EncodeToString
+		text := encode([]byte(header)) + "." + encode([]byte(payload))
+		signature, err := jwt.SigningMethodES256.Sign(text, idp.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Verify(text + "." + encode(signature))
+	}
+	const header, good = `{"alg":"ES256"}`, `{"iss":"idp","aud":"xmapi","sub":"user-1","scope":"a"`
+	if got, err := verify(header, good+`,"exp":`+exp+`}`); err != nil || !got.HasScope("a") {
+		t.Fatalf("good token: %+v, %v", got, err)
+	}
+	if got, err := verify(header, good+`,"SCOPE":"b","Sub":"admin","exp":`+exp+`}`); err != nil || got.HasScope("b") || got.Subject != "user-1" {
+		t.Errorf("claims in capital letters: %+v, %v; want them to be ignored", got, err)
+	}
+	if got, err := verify(header, good+`,"sub":"admin","exp":`+exp+`}`); err == nil {
+		t.Errorf("a token with two subjects was accepted: %+v", got)
+	}
+	// RFC 7515: who does not know what crit asks for must refuse the token.
+	if got, err := verify(`{"alg":"ES256","crit":["x"],"x":1}`, good+`,"exp":`+exp+`}`); err == nil {
+		t.Errorf("a token with a critical extension was accepted: %+v", got)
 	}
 }
 
