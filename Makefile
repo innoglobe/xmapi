@@ -24,7 +24,7 @@ up: ## Start everything in Docker and wait until it is ready
 	docker compose up -d --build --wait
 
 .PHONY: down
-down: ## Stop everything in Docker, the data stays
+down: ## Stop everything in Docker, the companies and events stay
 	docker compose down
 
 .PHONY: token

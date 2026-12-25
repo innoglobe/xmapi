@@ -46,7 +46,8 @@ curl -i -X DELETE localhost:8080/v1/companies/$ID -H "Authorization: Bearer $TOK
 - **Load tests:** this local setup has practically no limit of requests per client, and it records every trace, which
   costs some speed. `make run` uses the limits of [config.yaml](config.yaml): 100 requests per second for one address.
 - **Check everything at once:** `make smoke` creates and deletes a company and looks for its two events and its logs.
-- **Stop:** `make down`, or `docker compose down`. The data stays. `docker compose down -v` deletes it.
+- **Stop:** `make down`, or `docker compose down`. The companies, events and metrics stay, the logs and traces do not.
+  `docker compose down -v` deletes everything.
 
 <details>
 <summary>Without <code>make</code></summary>
