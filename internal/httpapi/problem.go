@@ -45,12 +45,17 @@ func plainProblem(status int, detail string) *problem {
 	return &problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Detail: detail}
 }
 
+// ownProblem is a problem that has a type of its own, so that a program can tell
+// it apart from others with the same status.
+func ownProblem(status int, name, title, detail string) *problem {
+	return &problem{Type: typePrefix + name, Title: title, Status: status, Detail: detail}
+}
+
 // malformedProblem is about a request that cannot be understood.
 func malformedProblem(detail string, fields ...fieldProblem) *problem {
-	return &problem{
-		Type: typePrefix + "malformed-request", Title: "Malformed request", Status: http.StatusBadRequest,
-		Detail: detail, Errors: fields,
-	}
+	p := ownProblem(http.StatusBadRequest, "malformed-request", "Malformed request", detail)
+	p.Errors = fields
+	return p
 }
 
 // validationProblem is about a body that is well-formed but breaks a rule.
@@ -59,10 +64,9 @@ func validationProblem(fields []fieldProblem) *problem {
 	if len(fields) != 1 {
 		detail = strconv.Itoa(len(fields)) + " fields are invalid."
 	}
-	return &problem{
-		Type: typePrefix + "validation", Title: "Validation failed", Status: http.StatusUnprocessableEntity,
-		Detail: detail, Errors: fields,
-	}
+	p := ownProblem(http.StatusUnprocessableEntity, "validation", "Validation failed", detail)
+	p.Errors = fields
+	return p
 }
 
 func internalProblem() *problem {
@@ -84,25 +88,17 @@ func problemFor(err error) *problem {
 	}
 	switch {
 	case errors.Is(err, company.ErrNotFound):
-		return &problem{
-			Type: typePrefix + "company-not-found", Title: "Company not found", Status: http.StatusNotFound,
-			Detail: "There is no company with this ID.",
-		}
+		return ownProblem(http.StatusNotFound, "company-not-found", "Company not found",
+			"There is no company with this ID.")
 	case errors.Is(err, company.ErrNameTaken):
-		return &problem{
-			Type: typePrefix + "name-taken", Title: "Name already taken", Status: http.StatusConflict,
-			Detail: "Another company has this name. Upper and lower case make no difference.",
-		}
+		return ownProblem(http.StatusConflict, "name-taken", "Name already taken",
+			"Another company has this name. Upper and lower case make no difference.")
 	case errors.Is(err, company.ErrVersionMismatch):
-		return &problem{
-			Type: typePrefix + "version-mismatch", Title: "Version mismatch", Status: http.StatusPreconditionFailed,
-			Detail: "The company does not have the version in If-Match. Read it again before you change it.",
-		}
+		return ownProblem(http.StatusPreconditionFailed, "version-mismatch", "Version mismatch",
+			"The company does not have the version in If-Match. Read it again before you change it.")
 	case errors.Is(err, company.ErrUnavailable):
-		return &problem{
-			Type: typePrefix + "unavailable", Title: "Temporarily unavailable", Status: http.StatusServiceUnavailable,
-			Detail: "The request may succeed if you try again in a moment.",
-		}
+		return ownProblem(http.StatusServiceUnavailable, "unavailable", "Temporarily unavailable",
+			"The request may succeed if you try again in a moment.")
 	default:
 		return internalProblem()
 	}

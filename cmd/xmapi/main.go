@@ -69,6 +69,10 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	if len(args) > 0 && (name == "migrate" || name == "token") {
 		name, args = name+" "+args[0], args[1:]
 	}
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	configPath := flags.String("config", "config.yaml", "path of the config file")
+
 	var parts app.Parts // what serve and relay run
 	var token tokenCommand
 	serve := func(ctx context.Context, cfg config.Config, stdout io.Writer) error {
@@ -78,6 +82,7 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	switch name {
 	case "serve":
 		parts.API = true
+		flags.BoolVar(&parts.Relay, "with-relay", false, "also run the relay in this process")
 		command = serve
 	case "relay":
 		parts.Relay = true
@@ -85,8 +90,11 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 	case "migrate up":
 		command = migrate
 	case "token keys":
+		token.addKeyFlag(flags)
 		command = token.keys
 	case "token mint":
+		token.addKeyFlag(flags)
+		token.addMintFlags(flags)
 		command = token.mint
 	case "healthcheck":
 		command = healthcheck
@@ -98,18 +106,6 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		return 2
 	}
 
-	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	configPath := flags.String("config", "config.yaml", "path of the config file")
-	switch name {
-	case "serve":
-		flags.BoolVar(&parts.Relay, "with-relay", false, "also run the relay in this process")
-	case "token keys":
-		token.addKeyFlag(flags)
-	case "token mint":
-		token.addKeyFlag(flags)
-		token.addMintFlags(flags)
-	}
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return 0
 	} else if err != nil {

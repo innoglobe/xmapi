@@ -40,15 +40,9 @@ type ValidationError struct {
 }
 
 func (e *ValidationError) Error() string {
-	var b strings.Builder
-	b.WriteString("invalid company")
+	msgs := make([]string, len(e.Fields))
 	for i, f := range e.Fields {
-		if i == 0 {
-			b.WriteString(": ")
-		} else {
-			b.WriteString("; ")
-		}
-		b.WriteString(f.Field + " " + f.Msg)
+		msgs[i] = f.Field + " " + f.Msg
 	}
-	return b.String()
+	return "invalid company: " + strings.Join(msgs, "; ")
 }
