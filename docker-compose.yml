@@ -43,12 +43,14 @@ services:
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false" # a wrong topic name must fail
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0 # "make events" need not wait for more consumers
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
     ports:
       - "127.0.0.1:9092:9092"
     volumes:
       - kafka-data:/var/lib/kafka/data
+    tmpfs: [/etc/kafka/secrets, /mnt/shared/config] # otherwise the image leaves a volume for each
     healthcheck:
       test: ["CMD", "nc", "-z", "localhost", "9092"]
       interval: 2s
@@ -82,6 +84,7 @@ services:
   # events of one company always go to the same one.
   kafka-init:
     image: apache/kafka:4.4.0
+    tmpfs: [/var/lib/kafka/data, /etc/kafka/secrets, /mnt/shared/config]
     depends_on:
       kafka:
         condition: service_healthy
@@ -136,6 +139,7 @@ services:
   # Shows the traces: http://localhost:16686
   jaeger:
     image: jaegertracing/jaeger:2.23.0
+    tmpfs: [/tmp]
     ports:
       - "127.0.0.1:16686:16686"
 
