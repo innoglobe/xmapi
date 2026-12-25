@@ -232,7 +232,7 @@ func TestFrozenDatabase(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.Database = postgresServer.NewDatabase(t)
-	cfg.Database.StatementTimeout = 100 * time.Millisecond
+	cfg.Database.StatementTimeout = time.Second // also the limit for the call that must succeed
 	var frozen atomic.Bool
 	proxy := listen(t)
 	defer proxy.Close()

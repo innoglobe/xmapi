@@ -198,7 +198,8 @@ func TestConnectionLostDuringTransaction(t *testing.T) {
 	_, err := s.Update(t.Context(), c.ID, func(company.Company) (company.Company, company.Event, bool, error) {
 		n := testenv.QueryInt(t, admin, `
 			SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
-			WHERE datname = current_database() AND pid <> pg_backend_pid()`)
+			WHERE datname = current_database() AND pid <> pg_backend_pid()
+				AND backend_type = 'client backend' -- and not the autovacuum`)
 		if n != 1 {
 			t.Errorf("ended %d connections, want 1", n)
 		}
@@ -299,7 +300,7 @@ func (c *brokenCommit) Read(b []byte) (int, error) {
 func TestDatabaseStopsAnswering(t *testing.T) {
 	t.Parallel()
 	cfg := server.NewDatabase(t)
-	cfg.StatementTimeout = shortWait
+	cfg.StatementTimeout = time.Second // also the limit for the calls that must succeed
 	var silent atomic.Bool
 	s := newStoreOver(t, cfg, func(conn net.Conn) net.Conn { return silentConn{conn, &silent} })
 	c := companytest.Create(t, s, "Acme")
