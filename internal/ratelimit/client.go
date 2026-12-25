@@ -18,7 +18,7 @@ func (p Proxies) contain(addr netip.Addr) bool {
 // ClientKey identifies the client of a request: by its address, or in IPv6 by its
 // /64 network, because there every client has a whole network of addresses.
 func (p Proxies) ClientKey(r *http.Request) netip.Prefix {
-	addr := p.clientAddr(r)
+	addr := p.ClientAddr(r)
 	bits := 64
 	if addr.Is4() {
 		bits = 32
@@ -28,7 +28,9 @@ func (p Proxies) ClientKey(r *http.Request) netip.Prefix {
 	return key
 }
 
-func (p Proxies) clientAddr(r *http.Request) netip.Addr {
+// ClientAddr returns the address of the client of a request. The client cannot
+// forge it.
+func (p Proxies) ClientAddr(r *http.Request) netip.Addr {
 	peer, _ := netip.ParseAddrPort(r.RemoteAddr)
 	remote := peer.Addr().Unmap() // without Unmap, ::ffff:10.0.0.1 is not in 10.0.0.0/8
 	if !p.contain(remote) {
@@ -39,7 +41,7 @@ func (p Proxies) clientAddr(r *http.Request) netip.Addr {
 	// anything that the client has sent.
 	entries := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	for _, entry := range slices.Backward(entries) {
-		addr, err := netip.ParseAddr(strings.TrimSpace(entry))
+		addr, err := parseAddr(strings.TrimSpace(entry))
 		if err != nil {
 			break
 		}
@@ -48,4 +50,12 @@ func (p Proxies) clientAddr(r *http.Request) netip.Addr {
 		}
 	}
 	return remote
+}
+
+// parseAddr reads an address. Some proxies add the port of the client.
+func parseAddr(s string) (netip.Addr, error) {
+	if withPort, err := netip.ParseAddrPort(s); err == nil {
+		return withPort.Addr(), nil
+	}
+	return netip.ParseAddr(s)
 }

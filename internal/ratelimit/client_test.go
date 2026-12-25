@@ -42,7 +42,8 @@ func TestClientKey(t *testing.T) {
 		{"garbage", proxy, []string{"unknown"}, "10.0.0.1/32"},
 		{"garbage on the way", proxy, []string{"1.1.1.1, unknown, 10.0.0.2"}, "10.0.0.1/32"},
 		{"nothing on the right", proxy, []string{"1.1.1.1,"}, "10.0.0.1/32"},
-		{"with a port", proxy, []string{"1.1.1.1:80"}, "10.0.0.1/32"},
+		{"with a port", proxy, []string{"1.1.1.1:80"}, "1.1.1.1/32"},
+		{"IPv6 with a port", proxy, []string{"[2001:db8:1:2:3:4:5:6]:80, 10.0.0.2:81"}, "2001:db8:1:2::/64"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
