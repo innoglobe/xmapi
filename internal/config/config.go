@@ -88,6 +88,12 @@ type Database struct {
 	IdleInTransactionTimeout time.Duration `koanf:"idle_in_transaction_timeout"`
 }
 
+// QueryLimit is how long the service waits for all statements of a request
+// together. It is a little longer than statement_timeout, so normally the server
+// ends a slow statement, and the connection can be used again. This limit is for
+// a server that does not answer any more.
+func (d Database) QueryLimit() time.Duration { return d.StatementTimeout + time.Second }
+
 // Kafka configures the connections to Kafka.
 type Kafka struct {
 	Brokers        []string      `koanf:"brokers"`
@@ -191,6 +197,7 @@ func (c Config) validate() error {
 		checkNotEmpty("auth.audience", c.Auth.Audience),
 		c.RateLimit.validate(),
 		c.Database.validate(),
+		c.checkTimeouts(),
 		c.Kafka.validate(),
 		checkPositive("relay.batch_size", c.Relay.BatchSize),
 		checkPositive("relay.poll_interval", c.Relay.PollInterval),
@@ -204,6 +211,21 @@ func (c Config) validate() error {
 		// Written this way round so that NaN fails too.
 		check(c.Telemetry.SampleRatio >= 0 && c.Telemetry.SampleRatio <= 1,
 			"telemetry.sample_ratio", "must be between 0 and 1"),
+	)
+}
+
+// checkTimeouts checks that the limits of a request fit into each other. If an
+// outer one ended first, the client would lose the connection without an answer.
+func (c Config) checkTimeouts() error {
+	database := c.Database.AcquireTimeout + c.Database.QueryLimit()
+	request := c.HTTP.ReadTimeout + database
+	return errors.Join(
+		check(c.HTTP.ReadHeaderTimeout <= c.HTTP.ReadTimeout,
+			"http.read_header_timeout", "must not be longer than http.read_timeout"),
+		check(c.HTTP.WriteTimeout > request, "http.write_timeout", "must be longer than "+request.String()+
+			", which is http.read_timeout + database.acquire_timeout + database.statement_timeout + 1s"),
+		check(c.Shutdown.HTTPTimeout > database, "shutdown.http_timeout", "must be longer than "+database.String()+
+			", which is database.acquire_timeout + database.statement_timeout + 1s"),
 	)
 }
 

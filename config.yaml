@@ -7,7 +7,7 @@ http: # public API
   addr: ":8080"
   read_header_timeout: 5s
   read_timeout: 10s
-  write_timeout: 15s
+  write_timeout: 15s # must be longer than reading and the database together, see database.statement_timeout
   idle_timeout: 60s
   max_header_bytes: 16384
   max_in_flight: 100 # requests that use the database at the same time; above database.max_conns a few can wait
@@ -38,7 +38,7 @@ database: # PostgreSQL; the password comes only from XMAPI_DATABASE__PASSWORD
   max_conns: 20
   acquire_timeout: 500ms # how long a request waits for a free connection
   lock_timeout: 1s # how long a change waits for another change of the same company
-  statement_timeout: 3s
+  statement_timeout: 3s # all statements of a request together get 1s more; then the answer is 503
   idle_in_transaction_timeout: 10s # after this, the server ends a transaction that does nothing
 
 kafka: # the password comes only from XMAPI_KAFKA__PASSWORD
@@ -56,7 +56,7 @@ relay: # sends the events from the outbox table to Kafka
 
 shutdown:
   drain_delay: 5s # /readyz fails for this long before the API stops accepting requests
-  http_timeout: 10s # time for in-flight requests to finish
+  http_timeout: 10s # time for in-flight requests to finish; must be longer than the database may take
   relay_timeout: 5s # time for the relay to finish the events it is sending
   telemetry_timeout: 2s # time to send the last spans
 

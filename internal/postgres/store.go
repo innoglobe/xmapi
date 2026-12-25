@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -14,11 +13,6 @@ import (
 	"github.com/innoglobe/xmapi/internal/company"
 	"github.com/innoglobe/xmapi/internal/config"
 )
-
-// answerTime is how much longer than statement_timeout a call waits for the
-// database. So normally the server ends a slow statement, and the connection can
-// be used again. This limit is for a server that does not answer any more.
-const answerTime = time.Second
 
 // Store is the company.Store in PostgreSQL. Every change is one transaction
 // that writes the company and its event. It is safe for concurrent use.
@@ -160,5 +154,5 @@ func (s *Store) acquire(ctx context.Context) (*pgxpool.Conn, error) {
 
 // withQueryLimit limits all statements of a call together.
 func (s *Store) withQueryLimit(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, s.cfg.StatementTimeout+answerTime)
+	return context.WithTimeout(ctx, s.cfg.QueryLimit())
 }
