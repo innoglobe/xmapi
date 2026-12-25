@@ -13,6 +13,7 @@ tests:
       - {series: 'http_server_request_duration_seconds_count{http_response_status_code="200"}', values: 0+995x80}
       - {series: 'http_server_request_duration_seconds_count{http_response_status_code="503"}', values: 0+5x80}
       - {series: 'http_server_request_duration_seconds_bucket{le="0.1"}', values: 0+988x80}
+      - {series: 'http_server_request_duration_seconds_bucket{le="0.15"}', values: 0+991x80}
       - {series: 'http_server_request_duration_seconds_bucket{le="0.25"}', values: 0+1000x80}
       - {series: 'http_server_request_duration_seconds_bucket{le="+Inf"}', values: 0+1000x80}
       - {series: 'pgxpool_acquired_connections{instance="a"}', values: 18x80}
@@ -85,7 +86,7 @@ tests:
     input_series:
       - *up
       - *leader
-      - {series: 'http_server_request_duration_seconds_bucket{le="0.1"}', values: 0+98x80}
+      - {series: 'http_server_request_duration_seconds_bucket{le="0.15"}', values: 0+98x80}
       - {series: 'http_server_request_duration_seconds_bucket{le="0.25"}', values: 0+100x80}
       - {series: 'http_server_request_duration_seconds_bucket{le="+Inf"}', values: 0+100x80}
     promql_expr_test:

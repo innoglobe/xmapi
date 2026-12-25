@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,20 @@ func TestTracingRecordsRoute(t *testing.T) {
 	}
 	if !found {
 		t.Error("metrics have no request duration with the route and status")
+	}
+}
+
+// Most requests take less than 5 ms, where the usual buckets begin, and one of
+// our goals is 150 ms. Without buckets there, the metrics could only guess.
+func TestDurationBuckets(t *testing.T) {
+	t.Parallel()
+	opts, _, tel := newOptions(t)
+	get(t, withMiddleware(http.NewServeMux(), opts), "/", nil)
+	metrics := get(t, tel.MetricsHandler(nil), "/metrics", nil).Body.String()
+	for _, le := range []string{"0.001", "0.0025", "0.05", "0.15", "10"} {
+		if !regexp.MustCompile(`http_server_request_duration_seconds_bucket{.*le="` + le + `"}`).MatchString(metrics) {
+			t.Errorf("the duration of requests has no bucket up to %s s", le)
+		}
 	}
 }
 

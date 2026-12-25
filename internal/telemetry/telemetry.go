@@ -78,9 +78,22 @@ func New(ctx context.Context, cfg config.Telemetry, version string) (*Telemetry,
 
 	return &Telemetry{
 		tracerProvider: sdktrace.NewTracerProvider(traceOpts...),
-		meterProvider:  sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(promExporter)),
-		registry:       registry,
+		meterProvider: sdkmetric.NewMeterProvider(
+			sdkmetric.WithResource(res), sdkmetric.WithReader(promExporter), sdkmetric.WithView(requestDuration())),
+		registry: registry,
 	}, nil
+}
+
+// requestDuration sets the buckets for the duration of HTTP requests. The usual
+// ones begin at 5 ms, but most of our requests take less. 50 and 150 ms are the
+// goals for reads and changes.
+func requestDuration() sdkmetric.View {
+	return sdkmetric.NewView(
+		sdkmetric.Instrument{Name: "http.server.request.duration"},
+		sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{
+			Boundaries: []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.25, 0.5, 1, 2.5, 5, 10},
+		}},
+	)
 }
 
 // TracerProvider creates the tracers of the service.
