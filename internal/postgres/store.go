@@ -131,6 +131,11 @@ func (s *Store) inTx(ctx context.Context, fn func(context.Context, pgx.Tx) error
 	if e, ok := errors.AsType[domainError](err); ok {
 		return e.error
 	}
+	if isReadOnly(err) {
+		// The other connections, also those of the reads, are to the same server.
+		// New ones find the new primary.
+		s.pool.Reset()
+	}
 	return translate(ctx, err, conn.Conn().IsClosed())
 }
 

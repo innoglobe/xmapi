@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/innoglobe/xmapi/internal/config"
 	"github.com/innoglobe/xmapi/internal/outbox"
@@ -49,6 +50,8 @@ func OpenOutboxSession(ctx context.Context, cfg config.Database) (*OutboxSession
 		"tcp_keepalives_count":    "3",
 		"tcp_user_timeout":        "15000",
 	})
+	// On a standby the relay could read events and send them, but not mark them.
+	connConfig.ValidateConnect = pgconn.ValidateConnectTargetSessionAttrsReadWrite
 	conn, err := pgx.ConnectConfig(ctx, connConfig)
 	if err != nil {
 		return nil, fmt.Errorf("connecting the relay: %w", err)

@@ -45,6 +45,7 @@ func TestTranslate(t *testing.T) {
 		{name: "server stops", ctx: active, err: pgErr("57P01", ""), want: company.ErrUnavailable},
 		{name: "server crashed", ctx: active, err: pgErr("57P02", ""), want: company.ErrUnavailable},
 		{name: "server starts", ctx: active, err: pgErr("57P03", ""), want: company.ErrUnavailable},
+		{name: "read-only after a failover", ctx: active, err: pgErr("25006", ""), want: company.ErrUnavailable},
 		{name: "connection exception", ctx: active, err: pgErr("08006", ""), want: company.ErrUnavailable},
 		{name: "connection lost", ctx: active, err: io.ErrUnexpectedEOF, connLost: true, want: company.ErrUnavailable},
 		{name: "our time limit", ctx: active, err: context.DeadlineExceeded, connLost: true, want: company.ErrUnavailable},

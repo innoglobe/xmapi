@@ -346,3 +346,30 @@ func (c silentConn) Write(b []byte) (int, error) {
 	}
 	return c.Conn.Write(b)
 }
+
+// After a failover the pool can still be connected to the old primary, which is
+// read-only now. Its connections must be replaced, or it would never recover.
+func TestFailover(t *testing.T) {
+	t.Parallel()
+	cfg := server.NewDatabase(t)
+	s := newStore(t, cfg)
+	c := companytest.Create(t, s, "Acme")
+	next := companytest.Build(t, c.ID, "Umbrella", "Widgets", 42, 2)
+	other := companytest.Build(t, uuid.NewV7(), "Other", "Widgets", 42, 1)
+	admin := testenv.Connect(t, cfg)
+
+	// This counts for new connections. Those that exist keep what they have.
+	testenv.Exec(t, admin, "ALTER DATABASE "+cfg.Name+" SET default_transaction_read_only = on")
+	s.pool.Reset()
+	expectUnavailable(t, "Create", s.Create(t.Context(), other, companytest.Event(other, company.Created)))
+	_, err := s.Update(t.Context(), c.ID, changeTo(next, companytest.Event(next, company.Updated)))
+	expectUnavailable(t, "Update", err)
+	if _, err := OpenOutboxSession(t.Context(), cfg); err == nil {
+		t.Error("the relay uses a database in which it cannot mark events")
+	}
+
+	testenv.Exec(t, admin, "ALTER DATABASE "+cfg.Name+" RESET default_transaction_read_only")
+	if err := s.Create(t.Context(), other, companytest.Event(other, company.Created)); err != nil {
+		t.Errorf("Create on the new primary = %v", err)
+	}
+}
