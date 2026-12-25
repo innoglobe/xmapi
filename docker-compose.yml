@@ -97,6 +97,12 @@ services:
       XMAPI_KAFKA__BROKERS: kafka:19092
       XMAPI_TELEMETRY__OTLP_ENDPOINT: otel-collector:4317
       XMAPI_SHUTDOWN__DRAIN_DELAY: 0s # there is no load balancer to wait for
+      # Practically no limit, because a load test comes from one address and one
+      # user. "make run" has the limits of config.yaml.
+      XMAPI_RATE_LIMIT__IP_RATE: 100000
+      XMAPI_RATE_LIMIT__IP_BURST: 100000
+      XMAPI_RATE_LIMIT__SUBJECT_RATE: 100000
+      XMAPI_RATE_LIMIT__SUBJECT_BURST: 100000
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:9090:9090"

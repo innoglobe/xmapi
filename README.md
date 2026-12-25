@@ -37,6 +37,8 @@ curl -i -X DELETE localhost:8080/v1/companies/$ID -H "Authorization: Bearer $TOK
   events and the database. Grafana starts about 15 seconds after the API.
 - **Alerts:** [localhost:9091/alerts](http://localhost:9091/alerts) shows the [rules](deploy/prometheus/alerts.yml) and
   which of them fire. Sending messages is a task of the platform.
+- **Load tests:** this local setup has practically no limit of requests per client, and it records every trace, which
+  costs some speed. `make run` uses the limits of [config.yaml](config.yaml): 100 requests per second for one address.
 - **Check everything at once:** `make smoke` creates and deletes a company and looks for its two events.
 - **Stop:** Ctrl-C, or `make down`. The data stays. `docker compose down -v` deletes it.
 
@@ -149,6 +151,8 @@ unknown setting or a wrong value stops the start.
   both in one process.
 - Set `auth.public_key_file`, `auth.issuer` and `auth.audience` to those of your identity provider, and turn on TLS for
   the database and Kafka.
+- Behind a gateway or load balancer, set `rate_limit.trusted_proxies` to its network. Otherwise all clients together
+  share the limit of one address.
 - Run the container read-only and without extra privileges, as [docker-compose.yml](docker-compose.yml) does.
 - Port 9090 is internal. It has `/healthz`, `/readyz` and `/metrics`. The most important metric is
   `outbox_oldest_pending_age_seconds`: when it grows, events are not getting out.
