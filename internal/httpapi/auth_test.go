@@ -3,11 +3,15 @@ package httpapi
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+
+	"go.opentelemetry.io/otel/codes"
 
 	"github.com/innoglobe/xmapi/internal/auth"
 	"github.com/innoglobe/xmapi/internal/company"
@@ -148,11 +152,56 @@ func TestActorIsLogged(t *testing.T) {
 			t.Errorf("%s with %q: log = %v, want status %v by %v", tt.method, tt.login, lines, tt.status, tt.actor)
 		}
 	}
-	rejected := logLines(t, &logs, "token rejected")
-	if len(rejected) != 1 || rejected[0]["error"] != "secret reason" || rejected[0]["request_id"] != "abc" {
-		t.Errorf("log = %v, want one line about the bad token", rejected)
-	}
 	if strings.Contains(logs.String(), "-token") {
 		t.Errorf("a token is in the log:\n%s", &logs)
+	}
+}
+
+// Whoever looks into a refused request, in the log or in the trace, must see why.
+func TestRefusalsHaveAReason(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, login, reason string // no reason if the request is not refused
+	}{
+		{"no token", "", "no access token"},
+		{"bad token", "Bearer bad-token", "secret reason"},
+		{"no scope", "Bearer read-token", "the token does not have the scope companies:write"},
+		{"allowed", "Bearer write-token", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			opts, spans, _ := newOptions(t)
+			var logs bytes.Buffer
+			opts.Logger = telemetry.NewLogger(&logs, slog.LevelInfo)
+			opts.Companies = company.NewService(companytest.NewStore(), testClock(), testIDs())
+			do(t, NewHandler(opts), http.MethodPost, "/v1/companies", acme,
+				"Authorization", tt.login, requestIDHeader, "abc")
+
+			var logged []string
+			for _, line := range logLines(t, &logs, "access refused") {
+				if line["request_id"] != "abc" {
+					t.Errorf("request_id = %v, want abc", line["request_id"])
+				}
+				logged = append(logged, fmt.Sprint(line["reason"]))
+			}
+			var traced []string
+			for _, span := range spans.Ended() {
+				for _, a := range span.Attributes() {
+					if a.Key == "xmapi.refused" {
+						traced = append(traced, a.Value.AsString())
+					}
+				}
+				if got := span.Status().Code; got != codes.Unset {
+					t.Errorf("span status = %v, want none: it is not our error", got)
+				}
+			}
+			var want []string
+			if tt.reason != "" {
+				want = []string{tt.reason}
+			}
+			if !slices.Equal(logged, want) || !slices.Equal(traced, want) {
+				t.Errorf("log has %q, trace has %q; want %q in both", logged, traced, want)
+			}
+		})
 	}
 }

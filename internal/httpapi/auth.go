@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"strings"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/innoglobe/xmapi/internal/auth"
 )
 
@@ -26,6 +29,7 @@ func (a *api) withActor(
 	return func(w http.ResponseWriter, r *http.Request) error {
 		token, err := bearerToken(r.Header)
 		if err == nil && token == "" {
+			a.noteRefusal(w, r, "no access token")
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			return plainProblem(http.StatusUnauthorized, "This request needs an access token.")
 		}
@@ -34,13 +38,13 @@ func (a *api) withActor(
 			caller, err = a.tokens.Verify(token)
 		}
 		if err != nil {
-			// The reason helps us, but also somebody who tries to forge tokens.
-			a.logger.LogAttrs(r.Context(), slog.LevelInfo, "token rejected", slog.Any("error", err), requestID(w))
+			a.noteRefusal(w, r, err.Error())
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 			return plainProblem(http.StatusUnauthorized, "The access token is not valid or has expired.")
 		}
 		setLoggedActor(r.Context(), caller.Subject)
 		if !caller.HasScope(writeScope) {
+			a.noteRefusal(w, r, "the token does not have the scope "+writeScope)
 			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+writeScope+`"`)
 			return plainProblem(http.StatusForbidden, "The access token does not have the scope "+writeScope+".")
 		}
@@ -49,6 +53,14 @@ func (a *api) withActor(
 		}
 		return h(w, r, caller.Subject)
 	}
+}
+
+// noteRefusal puts the reason into the log and the trace. The caller does not get
+// it, because it would also help somebody who tries to forge tokens. The trace is
+// not marked as failed: the mistake is the caller's, not ours.
+func (a *api) noteRefusal(w http.ResponseWriter, r *http.Request, reason string) {
+	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("xmapi.refused", reason))
+	a.logger.LogAttrs(r.Context(), slog.LevelInfo, "access refused", slog.String("reason", reason), requestID(w))
 }
 
 // bearerToken returns the token of the request, or "" if there is none.
