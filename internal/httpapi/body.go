@@ -90,6 +90,13 @@ func decodeFields(body []byte) (company.Fields, error) {
 	}
 	var req companyRequest
 	if err := json.Unmarshal(body, &req, json.RejectUnknownMembers(true)); err != nil {
+		// The decoder stops at the first field that it does not like. If the JSON
+		// is broken behind it, that is the bigger problem.
+		if _, ok := errors.AsType[*json.SemanticError](err); ok {
+			if syntax := json.Unmarshal(body, new(jsontext.Value)); syntax != nil {
+				err = syntax
+			}
+		}
 		return company.Fields{}, decodingProblem(err)
 	}
 

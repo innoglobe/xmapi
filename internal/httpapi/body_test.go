@@ -99,7 +99,11 @@ func TestDecodeFieldsRejects(t *testing.T) {
 		`{"type":{}}`:                       field("/type", "must be a string"),
 		`{"registered":"true"}`:             field("/registered", "must be true or false"),
 		`{"registered":1}`:                  field("/registered", "must be true or false"),
-		`{"id":null}`:                       field("/id", "is set by the server"),
+		// The decoder stops at the type, but this is not even JSON.
+		`{"employees":"ten",,,}`:                    malformed("The body is not valid JSON, see byte 19."),
+		`{"employees":"ten","name":"\ud800"}`:       malformed("The body is not valid JSON, see byte 27."),
+		`{"employees":"ten","type":"a","type":"b"}`: malformed("The body has a field twice.", fieldProblem{"/type", "must not be there twice"}),
+		`{"id":null}`:                               field("/id", "is set by the server"),
 		`{"updatedAt":[{}],"name":"Acme","id":"x","createdAt":0,"version":1}`: invalid("4 fields are invalid.",
 			fieldProblem{"/id", "is set by the server"}, fieldProblem{"/version", "is set by the server"},
 			fieldProblem{"/createdAt", "is set by the server"}, fieldProblem{"/updatedAt", "is set by the server"}),
