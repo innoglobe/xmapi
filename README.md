@@ -37,8 +37,8 @@ curl -i -X DELETE localhost:8080/v1/companies/$ID -H "Authorization: Bearer $TOK
 - **Metrics:** [localhost:3000](http://localhost:3000) shows them in Grafana: requests, errors, durations, waiting
   events and the database. Grafana starts about 15 seconds after the API.
 - **Logs:** they are at the end of the same page, from Loki. Each request has a line with its status, duration and
-  `trace_id`, and for a change also the user. Open a line for a link to its trace. "Explore" searches them, for example
-  `{service_name="xmapi"} | json | status >= 400`. `docker compose logs -f api` prints them without Grafana.
+  `trace_id`, and for a change also the user. Click a line and then "Open the trace" to see where the time went. "Explore" in the menu searches
+  them, for example `{service_name="xmapi"} | json | status >= 400`. `docker compose logs -f api` prints them without Grafana.
 - **Alerts:** [localhost:9091/alerts](http://localhost:9091/alerts) shows the [rules](deploy/prometheus/alerts.yml) and
   which of them fire. Sending messages is a task of the platform.
 - **Load tests:** this local setup has practically no limit of requests per client, and it records every trace, which
