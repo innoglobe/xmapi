@@ -1,6 +1,6 @@
 #!/bin/bash
 # Creates and deletes a company in the containers of "make up", like a user with
-# a token, and checks that a consumer gets both events.
+# a token, and checks that a consumer gets both events and that Grafana has the logs.
 set -euo pipefail
 
 api=${API_URL:-http://localhost:8080}/v1/companies
@@ -24,3 +24,15 @@ for type in created deleted; do
 	fi
 done
 echo "Kafka has both events"
+
+# Grafana and Loki may still be starting.
+logs=${GRAFANA_URL:-http://localhost:3000}/api/datasources/proxy/uid/loki/loki/api/v1/query_range
+for _ in {1..60}; do
+	if curl -sG "$logs" --data-urlencode "query={service_name=\"xmapi\"} |= \"$id\"" | grep -q DELETE; then
+		echo "Grafana has the logs"
+		exit
+	fi
+	sleep 1
+done
+echo "the logs are not in Grafana" >&2
+exit 1

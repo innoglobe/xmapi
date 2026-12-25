@@ -111,6 +111,14 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - dev-keys:/keys:ro
+    # Docker sends the logs to the collector and keeps a copy for "docker compose
+    # logs". If the collector is down, the API does not wait for it.
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: 127.0.0.1:24224
+        fluentd-async: "true"
+        fluentd-sub-second-precision: "true"
     stop_grace_period: 30s # more than the service allows itself, see "shutdown" in config.yaml
     depends_on:
       postgres:
@@ -126,13 +134,14 @@ services:
       otel-collector:
         condition: service_started # so it stops after the API and gets the last traces
 
-  # Takes the traces of the service. Without it the API still works.
+  # Takes the traces and the logs of the service. Without it the API still works.
   otel-collector:
-    image: otel/opentelemetry-collector:0.167.0
+    image: otel/opentelemetry-collector-contrib:0.167.0 # the smaller image cannot take logs from Docker
     volumes:
-      - ./deploy/otel/collector.yaml:/etc/otelcol/config.yaml:ro
+      - ./deploy/otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
     ports:
       - "127.0.0.1:4317:4317" # for "make run"
+      - "127.0.0.1:24224:24224" # Docker itself sends the logs, from outside the containers
     depends_on:
       - jaeger
 
@@ -142,6 +151,11 @@ services:
     tmpfs: [/tmp]
     ports:
       - "127.0.0.1:16686:16686"
+
+  # Stores the logs. Grafana shows them.
+  loki:
+    image: grafana/loki:3.7.11
+    command: -config.file=/etc/loki/local-config.yaml -reporting.enabled=false
 
   # Collects the metrics of the API every few seconds. It shows the alerts too:
   # http://localhost:9091/alerts
@@ -153,7 +167,7 @@ services:
     ports:
       - "127.0.0.1:9091:9090" # the API has 9090
 
-  # Shows the metrics: http://localhost:3000
+  # Shows the metrics and the logs: http://localhost:3000
   grafana:
     image: grafana/grafana:12.4.18
     environment:

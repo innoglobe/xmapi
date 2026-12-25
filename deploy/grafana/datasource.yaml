@@ -1,4 +1,4 @@
-# Tells Grafana where the metrics are.
+# Tells Grafana where the metrics, logs and traces are.
 apiVersion: 1
 datasources:
   - name: Prometheus
@@ -8,3 +8,18 @@ datasources:
     isDefault: true
     jsonData:
       timeInterval: 5s # the scrape_interval of Prometheus
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://loki:3100
+    jsonData:
+      derivedFields: # a link from each log line to its trace
+        - name: Trace
+          matcherRegex: '"trace_id":"(\w+)"'
+          datasourceUid: jaeger
+          url: $${__value.raw}
+          urlDisplayLabel: Open the trace
+  - name: Jaeger
+    uid: jaeger
+    type: jaeger
+    url: http://jaeger:16686

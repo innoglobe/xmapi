@@ -1,19 +1,35 @@
 # Local development only: takes the traces of the service and passes them on to
-# Jaeger. Another backend needs a change only here, not in the service.
+# Jaeger, and its logs to Loki. Another backend needs a change only here, not in
+# the service.
 receivers:
   otlp:
     protocols:
       grpc:
         endpoint: 0.0.0.0:4317
+  fluent_forward: # the logs, from Docker
+    endpoint: 0.0.0.0:24224
+
+processors:
+  resource: # the name of the logs in Loki
+    attributes:
+      - key: service.name
+        value: xmapi
+        action: insert
 
 exporters:
   otlp_grpc:
     endpoint: jaeger:4317
     tls:
       insecure: true
+  otlp_http:
+    endpoint: http://loki:3100/otlp
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
       exporters: [otlp_grpc]
+    logs:
+      receivers: [fluent_forward]
+      processors: [resource]
+      exporters: [otlp_http]

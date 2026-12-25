@@ -12,7 +12,7 @@ docker compose up -d --build --wait   # or: make up
 ```
 
 The first start downloads the images. When the command ends, everything is ready. These ports of your machine must be
-free: 3000, 4317, 5432, 8080, 9090, 9091, 9092 and 16686.
+free: 3000, 4317, 5432, 8080, 9090, 9091, 9092, 16686 and 24224.
 
 ```sh
 TOKEN=$(make -s token)   # valid for one hour
@@ -32,18 +32,18 @@ curl -i -X DELETE localhost:8080/v1/companies/$ID -H "Authorization: Bearer $TOK
 ```
 
 - **Events:** `make events` prints all events in Kafka, until Ctrl-C.
-- **Logs:** `docker compose logs -f api` prints them, one JSON object per line. Each request has a line with its status,
-  duration and `trace_id`, and for a change also the user. Add `| grep <traceId>` to find the request of an error, and
-  search for the same ID in Jaeger to see where the time went.
 - **Traces:** [localhost:16686](http://localhost:16686) shows each request in Jaeger, from HTTP through the database to
   Kafka.
 - **Metrics:** [localhost:3000](http://localhost:3000) shows them in Grafana: requests, errors, durations, waiting
   events and the database. Grafana starts about 15 seconds after the API.
+- **Logs:** they are at the end of the same page, from Loki. Each request has a line with its status, duration and
+  `trace_id`, and for a change also the user. Open a line for a link to its trace. "Explore" searches them, for example
+  `{service_name="xmapi"} | json | status >= 400`. `docker compose logs -f api` prints them without Grafana.
 - **Alerts:** [localhost:9091/alerts](http://localhost:9091/alerts) shows the [rules](deploy/prometheus/alerts.yml) and
   which of them fire. Sending messages is a task of the platform.
 - **Load tests:** this local setup has practically no limit of requests per client, and it records every trace, which
   costs some speed. `make run` uses the limits of [config.yaml](config.yaml): 100 requests per second for one address.
-- **Check everything at once:** `make smoke` creates and deletes a company and looks for its two events.
+- **Check everything at once:** `make smoke` creates and deletes a company and looks for its two events and its logs.
 - **Stop:** `make down`, or `docker compose down`. The data stays. `docker compose down -v` deletes it.
 
 <details>
@@ -181,8 +181,8 @@ unknown setting or a wrong value stops the start.
 - On Kubernetes, set `enableServiceLinks: false`. For a Service with the name `xmapi`, Kubernetes otherwise adds variables
   such as `XMAPI_PORT`, and the service refuses to start because it does not know that setting.
 - Run the container read-only and without extra privileges, as [docker-compose.yml](docker-compose.yml) does.
-- The service writes its log to the standard output and leaves collecting it to the platform, for example with Loki and
-  Grafana.
+- The service writes its log to the standard output and leaves collecting it to the platform, as Loki does in
+  the local setup.
 - The log contains the address of each client and the name of who changes something. Keep it only as long as your rules
   for personal data allow.
 - Port 9090 is internal. It has `/healthz`, `/readyz` and `/metrics`. The most important metric is
