@@ -32,6 +32,9 @@ curl -i -X DELETE localhost:8080/v1/companies/$ID -H "Authorization: Bearer $TOK
 ```
 
 - **Events:** `make events` prints all events in Kafka, until Ctrl-C.
+- **Logs:** `docker compose logs -f api` prints them, one JSON object per line. Each request has a line with its status,
+  duration and `trace_id`, and for a change also the user. Add `| grep <traceId>` to find the request of an error, and
+  search for the same ID in Jaeger to see where the time went.
 - **Traces:** [localhost:16686](http://localhost:16686) shows each request in Jaeger, from HTTP through the database to
   Kafka.
 - **Metrics:** [localhost:3000](http://localhost:3000) shows them in Grafana: requests, errors, durations, waiting
@@ -98,9 +101,9 @@ Each answer also has `version`, `createdAt` and `updatedAt`.
 - **Errors** have one format (RFC 9457) and list all fields that break a rule at once. Only a wrong JSON type, such as
   text instead of a number, and fields that the server sets, such as `id`, are reported alone and first. Each error has a
   `traceId`, which finds the request in the logs and in Jaeger.
-- **Trying again:** a 503 can also mean that the change was saved, but the answer from the database got lost. A `PATCH`
-  or a `DELETE` can simply be sent again. A second `POST` gets 409 if the first one was saved, because the name is
-  unique, so a company is never created twice.
+- **Trying again:** a 503 can also mean that the change was saved, but the answer from the database got lost. All
+  requests can simply be sent again. If the first one was saved, a second `POST` gets 409, because the name is unique, a
+  `DELETE` gets 404, and a `PATCH` changes nothing, or gets 412 with `If-Match`.
 
 ## How it works
 
@@ -120,9 +123,9 @@ go out.
 
 - Every event arrives at least once, on the topic `xm.companies.v1`.
 - The events of one company first arrive in the order of the changes.
-- After a failure, events can arrive again, also older ones. They keep their `id` and their `version`. So a consumer applies an event only if its `version` is
-  greater than the last one it has seen for that company. It must also remember the version of deleted companies.
-  Otherwise a repeated event could bring one back.
+- After a failure, events can arrive again, also older ones. They keep their `id` and their `version`. So a consumer
+  applies an event only if its `version` is greater than the last one it has seen for that company. It must also remember
+  the version of deleted companies. Otherwise a repeated event could bring one back.
 
 **If something fails**
 
@@ -178,6 +181,8 @@ unknown setting or a wrong value stops the start.
 - On Kubernetes, set `enableServiceLinks: false`. For a Service with the name `xmapi`, Kubernetes otherwise adds variables
   such as `XMAPI_PORT`, and the service refuses to start because it does not know that setting.
 - Run the container read-only and without extra privileges, as [docker-compose.yml](docker-compose.yml) does.
+- The service writes its log to the standard output and leaves collecting it to the platform, for example with Loki and
+  Grafana.
 - The log contains the address of each client and the name of who changes something. Keep it only as long as your rules
   for personal data allow.
 - Port 9090 is internal. It has `/healthz`, `/readyz` and `/metrics`. The most important metric is
